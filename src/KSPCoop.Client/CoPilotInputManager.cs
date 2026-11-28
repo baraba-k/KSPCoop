@@ -41,6 +41,8 @@ namespace KSPCoop.Client
 
         private readonly List<int> _staleKeys = new List<int>();
         private bool _flyByWireRanThisFrame = false;
+        private readonly FlightCtrlState _fallbackCtrlState = new FlightCtrlState();
+        public Func<string, bool> IsVesselAuthority { get; set; }
         private readonly Dictionary<KSPActionGroup, float> _groupOverrideUntil =
             new Dictionary<KSPActionGroup, float>();
         private string _obsVesselId = string.Empty;
@@ -155,9 +157,27 @@ namespace KSPCoop.Client
             _flyByWireRanThisFrame = false;
             if (!isCoPilotActive || ranFbw || !_net.IsConnected || HighLogic.LoadedScene != GameScenes.FLIGHT || FlightGlobals.ActiveVessel == null)
                 return;
-            // Fallback in case KSP skipped OnFlyByWire while Vessel.IsControllable was false after switching Observer -> CoPilot
+            // Fallback in case KSP skipped OnFlyByWire while Vessel.IsControllable was false (e.g. PRELAUNCH or Observer -> CoPilot)
             if (FlightInputHandler.state != null)
-                OnFlyByWire(FlightInputHandler.state);
+            {
+                _fallbackCtrlState.CopyFrom(FlightInputHandler.state);
+                if (Mathf.Approximately(_fallbackCtrlState.pitch, 0f))
+                {
+                    if (GameSettings.PITCH_UP.GetKey(true)) _fallbackCtrlState.pitch = 1f;
+                    else if (GameSettings.PITCH_DOWN.GetKey(true)) _fallbackCtrlState.pitch = -1f;
+                }
+                if (Mathf.Approximately(_fallbackCtrlState.yaw, 0f))
+                {
+                    if (GameSettings.YAW_RIGHT.GetKey(true)) _fallbackCtrlState.yaw = 1f;
+                    else if (GameSettings.YAW_LEFT.GetKey(true)) _fallbackCtrlState.yaw = -1f;
+                }
+                if (Mathf.Approximately(_fallbackCtrlState.roll, 0f))
+                {
+                    if (GameSettings.ROLL_RIGHT.GetKey(true)) _fallbackCtrlState.roll = 1f;
+                    else if (GameSettings.ROLL_LEFT.GetKey(true)) _fallbackCtrlState.roll = -1f;
+                }
+                OnFlyByWire(_fallbackCtrlState);
+            }
         }
 
         public void RemoveCoPilotLocks()
@@ -281,6 +301,20 @@ namespace KSPCoop.Client
             {
                 _lastInputSentUnscaledTime = now;
                 _net.Send(PacketSerializer.SerializeCoPilotInput(localInput));
+            }
+
+            // On non-authoritative Co-Pilot vessels, suppress local torque/translation so local reaction wheels never fight SetRotation
+            if (IsVesselAuthority != null && !IsVesselAuthority(_activeVesselId))
+            {
+                state.pitch = 0f;
+                state.yaw = 0f;
+                state.roll = 0f;
+                state.X = 0f;
+                state.Y = 0f;
+                state.Z = 0f;
+                state.wheelSteer = 0f;
+                state.wheelThrottle = 0f;
+                return;
             }
 
             // Prune stale remote inputs (> 0.35s old) so co-pilot keys never stick

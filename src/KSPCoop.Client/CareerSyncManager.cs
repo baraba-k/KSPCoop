@@ -774,6 +774,40 @@ namespace KSPCoop.Client
                 pcm.stupidity = kr.Stupidity;
                 pcm.veteran = kr.IsVeteran;
             }
+
+            if (HighLogic.LoadedSceneIsEditor && KSP.UI.CrewAssignmentDialog.Instance != null)
+            {
+                try
+                {
+                    var dialog = KSP.UI.CrewAssignmentDialog.Instance;
+                    var manifest = dialog.GetManifest();
+                    if (manifest != null)
+                    {
+                        bool changed = false;
+                        var crewList = manifest.GetAllCrew(false);
+                        for (int i = 0; i < crewList.Count; i++)
+                        {
+                            var seated = crewList[i];
+                            if (seated == null) continue;
+                            if (seated.rosterStatus != ProtoCrewMember.RosterStatus.Available)
+                            {
+                                var pcmPart = manifest.GetPartForCrew(seated);
+                                if (pcmPart != null)
+                                {
+                                    pcmPart.RemoveCrew(seated.name);
+                                    changed = true;
+                                }
+                            }
+                        }
+                        if (changed)
+                        {
+                            ScreenMessages.PostScreenMessage("[Co-op] Выбранный кербонавт уже в полёте с другим игроком.", 4f, ScreenMessageStyle.UPPER_CENTER);
+                        }
+                    }
+                    dialog.RefreshCrewLists(manifest, true, false);
+                }
+                catch { }
+            }
         }
 
         public void SendChecksumVerification()
@@ -931,6 +965,8 @@ namespace KSPCoop.Client
         private void OnKerbalChanged(ProtoCrewMember pcm) => BroadcastKerbalRoster();
         private void OnKerbalStatusChanged(ProtoCrewMember pcm, ProtoCrewMember.RosterStatus prev, ProtoCrewMember.RosterStatus next) => BroadcastKerbalRoster();
         private void OnKerbalTypeChanged(ProtoCrewMember pcm, ProtoCrewMember.KerbalType prev, ProtoCrewMember.KerbalType next) => BroadcastKerbalRoster();
+
+        public void BroadcastKerbalRosterNow() => BroadcastKerbalRoster();
 
         private void BroadcastKerbalRoster()
         {

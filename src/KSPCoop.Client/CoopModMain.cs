@@ -212,6 +212,7 @@ namespace KSPCoop.Client
 
             VesselSync.IsLocalCoPilotAdjustingThrottle = () => CoPilotInput.IsAdjustingThrottle();
             VesselSync.ApplyAuthoritativeThrottleToInput = t => CoPilotInput.ApplyThrottleToFlightInput(t);
+            CoPilotInput.IsVesselAuthority = vid => VesselSync == null || !VesselSync.IsActingAsCoPilotOn(vid);
             VesselSync.OnCoPilotVesselLost = (vid, isDestroyed) =>
             {
                 CoPilotInput.LeaveCurrentVessel();
@@ -252,6 +253,14 @@ namespace KSPCoop.Client
             VesselSync.ShouldSuppressRemoteActionGroup = grp => CoPilotInput != null && CoPilotInput.ShouldSuppressRemoteGroup(grp);
             VesselSync.OnActionGroupsApplied = v => CoPilotInput?.SyncObservedActionGroups(v);
             VesselSync.OnCoPilotStagePressed = () => CoPilotInput?.SendDiscreteAction(DiscreteVesselAction.Stage, 0, false, false);
+            VesselSync.OnLocalFlightStarted = () => CareerSync?.BroadcastKerbalRosterNow();
+            VesselSync.OnCoPilotExitedOnEva = podVid =>
+            {
+                _intendedBoardVesselId = podVid;
+                _intendedBoardRole = (CoPilotInput != null && CoPilotInput.LocalRole != CoPilotRole.Pilot && CoPilotInput.LocalRole != CoPilotRole.Observer)
+                    ? CoPilotInput.LocalRole
+                    : CoPilotRole.CoPilot;
+            };
             VesselSync.OnProtoArrived = vid =>
             {
                 if (!string.IsNullOrEmpty(_pendingBoardVesselId) && _pendingBoardVesselId == vid)
@@ -1454,6 +1463,7 @@ namespace KSPCoop.Client
                     FlightGlobals.ForceSetActiveVessel(v);
                     try
                     {
+                        v.mainBody?.pqsController?.SetTarget(v.vesselTransform);
                         if (FlightCamera.fetch != null)
                             FlightCamera.fetch.SetTargetVessel(v);
                     }
