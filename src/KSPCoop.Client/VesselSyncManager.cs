@@ -707,12 +707,6 @@ namespace KSPCoop.Client
                         if (IsValidVector3d(orbWorld))
                             v.SetPosition(orbWorld);
                     }
-
-                    if (v.orbitDriver.Renderer != null)
-                    {
-                        v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.REDRAW_AND_RECALCULATE;
-                        v.orbitDriver.Renderer.drawIcons = OrbitRendererBase.DrawIcons.ALL;
-                    }
                 }
             }
             else if (!isFlightOrOrbit)
@@ -732,7 +726,6 @@ namespace KSPCoop.Client
                     if (v.orbitDriver.Renderer != null)
                     {
                         v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.OFF;
-                        v.orbitDriver.Renderer.drawIcons = OrbitRendererBase.DrawIcons.ALL;
                     }
                 }
             }
@@ -1265,11 +1258,10 @@ namespace KSPCoop.Client
                     EnsureOrbitRenderer(existing);
                     if (HighLogic.LoadedScene == GameScenes.FLIGHT && partCountChanged && FlightGlobals.ActiveVessel != null
                         && existing.mainBody == FlightGlobals.ActiveVessel.mainBody
-                        && (existing.GetWorldPos3D() - FlightGlobals.ActiveVessel.GetWorldPos3D()).sqrMagnitude <= 25000.0 * 25000.0)
+                        && (existing.GetWorldPos3D() - FlightGlobals.ActiveVessel.GetWorldPos3D()).sqrMagnitude <= 5000.0 * 5000.0)
                     {
                         try { existing.Unload(); existing.Load(); } catch { }
                     }
-                    RefreshTrackingStationList();
                 }
                 else if (HighLogic.CurrentGame?.flightState != null)
                 {
