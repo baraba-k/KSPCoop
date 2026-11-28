@@ -16,7 +16,7 @@ namespace KSPCoop.Client
     /// </summary>
     public class CoopUpdater
     {
-        public const string CurrentVersion = "1.0.30";
+        public const string CurrentVersion = "1.0.31";
 
         public string RepoSlug { get; set; } = UpdateVersionHelper.DefaultGitHubRepo;
 

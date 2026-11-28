@@ -114,6 +114,7 @@ namespace KSPCoop.Client
 
         private float _lastDebrisSendUnscaledTime = 0f;
         private float _lastDedupeTime = 0f;
+        private readonly Dictionary<string, float> _lastVisibleCheck = new Dictionary<string, float>();
         private long _stateSequenceNumber = 0;
 
         public void ResetSessionState()
@@ -143,6 +144,7 @@ namespace KSPCoop.Client
             _recoveredVids.Clear();
             _forceProtoSyncVids.Clear();
             _localEvaVids.Clear();
+            _lastVisibleCheck.Clear();
             _lastLocalReadyVid = string.Empty;
             _lastOwnedVesselId = string.Empty;
             _lastScienceSig = null;
@@ -1996,6 +1998,7 @@ namespace KSPCoop.Client
                         TuneVesselRanges(v, true);
                         v.Load();
                         if (v.precalc != null) v.precalc.enabled = true;
+                        if (v.loaded) EnsureRemoteVesselVisible(v);
                         SetVesselWorldPose(v, loadPos, t.GetWorldRot());
                     }
                     catch { }
@@ -2003,13 +2006,32 @@ namespace KSPCoop.Client
                 if (!v.loaded) continue;
                 if (v.precalc != null && !v.precalc.enabled) v.precalc.enabled = true;
                 if (!isActive) TuneVesselRanges(v, true);
+                if (!isActive)
+                {
+                    // A loaded remote ship outside the physics bubble must not run native
+                    // physics: it can fall through terrain or be torn apart while its pose
+                    // is driven by interpolation.
+                    v.gravityMultiplier = 0.0;
+                    SetVesselPartsKinematic(v, true);
+
+                    // KSP can disable part renderers after a pack/unpack cycle. Re-check
+                    // once per second so the friend's ship never silently disappears.
+                    if (!_lastVisibleCheck.TryGetValue(vid, out float visAt) || Time.unscaledTime - visAt > 1.0f)
+                    {
+                        _lastVisibleCheck[vid] = Time.unscaledTime;
+                        EnsureRemoteVesselVisible(v);
+                    }
+                }
                 if (v.vesselType == VesselType.EVA) EnsureRemoteEvaVisible(v, distMeters);
 
                 bool remoteIsLanded = t.Situation == "LANDED" || t.Situation == "PRELAUNCH" || t.Situation == "SPLASHED";
-                double maxVisualRange = (v.vesselType == VesselType.Debris)
-                    ? 2500.0
-                    : (v.vesselType == VesselType.EVA ? 5000.0 : (remoteIsLanded ? 2500.0 : 50000.0));
-                if (!isActive && distMeters > maxVisualRange + 500.0)
+                // Render range is always 50 km so a flying player can see a friend who is
+                // landed or on the pad. Physics range still keeps landed ships packed.
+                double renderRange = (v.vesselType == VesselType.EVA) ? 5000.0 : 50000.0;
+                double physicsRange = isActive
+                    ? 50000.0
+                    : (remoteIsLanded ? 2500.0 : 50000.0);
+                if (!isActive && distMeters > renderRange + 500.0)
                 {
                     TuneVesselRanges(v, false);
                     if (!v.packed) { try { v.GoOnRails(); } catch { } }
@@ -2017,7 +2039,7 @@ namespace KSPCoop.Client
                     SetRemotePrecalcEnabled(v, false);
                     continue;
                 }
-                bool inPhysicsBubble = isActive || distMeters <= maxVisualRange;
+                bool inPhysicsBubble = isActive || distMeters <= physicsRange;
                 bool freshlyUnpacked = false;
                 if (inPhysicsBubble && v.packed)
                 {
@@ -2030,8 +2052,9 @@ namespace KSPCoop.Client
                             v.parts[pIdx]?.Unpack();
                         }
                     }
+                    EnsureRemoteVesselVisible(v);
                 }
-                else if (!inPhysicsBubble && !v.packed && distMeters > 2200.0)
+                else if (!inPhysicsBubble && !v.packed && !v.loaded && distMeters > 2200.0)
                 {
                     try { v.GoOnRails(); } catch { }
                 }
@@ -2173,6 +2196,37 @@ namespace KSPCoop.Client
                 v.ctrlState.mainThrottle = t.Throttle;
                 DriveRemoteEngineEffects(v, t.Throttle);
             }
+        }
+
+        private static void EnsureRemoteVesselVisible(Vessel v)
+        {
+            if (v == null || !v.loaded || v.parts == null) return;
+            try
+            {
+                if (v.gameObject != null && !v.gameObject.activeSelf)
+                    v.gameObject.SetActive(true);
+                if (v.rootPart != null && v.rootPart.gameObject != null && !v.rootPart.gameObject.activeSelf)
+                    v.rootPart.gameObject.SetActive(true);
+
+                for (int i = 0; i < v.parts.Count; i++)
+                {
+                    Part p = v.parts[i];
+                    if (p == null || p.gameObject == null) continue;
+                    if (p.FindModuleImplementing<LaunchClamp>() != null || p.name.Contains("launchClamp")) continue;
+                    if (!p.gameObject.activeSelf) p.gameObject.SetActive(true);
+
+                    Renderer[] renderers = p.GetComponentsInChildren<Renderer>(true);
+                    for (int r = 0; r < renderers.Length; r++)
+                    {
+                        if (renderers[r] != null && !renderers[r].enabled)
+                            renderers[r].enabled = true;
+                    }
+                }
+
+                CoopDiagnostics.Throttled($"vessel_vis_{v.id}", 5f, "Visible", 0, v.id.ToString(),
+                    $"Remote vessel visible: loaded={v.loaded} packed={v.packed} parts={v.parts.Count} root={(v.rootPart != null && v.rootPart.gameObject != null && v.rootPart.gameObject.activeSelf)}");
+            }
+            catch { }
         }
 
         private static void EnsureRemoteEvaVisible(Vessel v, double distMeters)
@@ -3568,10 +3622,10 @@ namespace KSPCoop.Client
                     v.vesselRanges.orbit.pack = 100000f;
                     v.vesselRanges.orbit.unpack = 50000f;
 
-                    v.vesselRanges.landed.load = 2250f;
-                    v.vesselRanges.landed.unload = 2500f;
-                    v.vesselRanges.landed.pack = 2500f;
-                    v.vesselRanges.landed.unpack = 2250f;
+                    v.vesselRanges.landed.load = 50000f;
+                    v.vesselRanges.landed.unload = 52000f;
+                    v.vesselRanges.landed.pack = 100000f;
+                    v.vesselRanges.landed.unpack = 50000f;
                 }
                 else
                 {
