@@ -100,6 +100,9 @@ namespace KSPCoop.Client
         private readonly Dictionary<string, float> _recentlyRemovedUntil = new Dictionary<string, float>();
         private readonly Dictionary<string, float> _lastProtoRequestedAt = new Dictionary<string, float>();
         private readonly Dictionary<string, float> _lastPartRebuildAt = new Dictionary<string, float>();
+        private readonly Dictionary<string, float> _lastProtoSentAt = new Dictionary<string, float>();
+        private readonly Dictionary<string, float> _invalidProtoBackoffUntil = new Dictionary<string, float>();
+        private readonly HashSet<string> _recoveredVids = new HashSet<string>();
         private readonly HashSet<string> _forceProtoSyncVids = new HashSet<string>();
         private readonly HashSet<string> _localEvaVids = new HashSet<string>();
         private string _lastLocalReadyVid = string.Empty;
@@ -134,6 +137,9 @@ namespace KSPCoop.Client
             _recentlyRemovedUntil.Clear();
             _lastProtoRequestedAt.Clear();
             _lastPartRebuildAt.Clear();
+            _lastProtoSentAt.Clear();
+            _invalidProtoBackoffUntil.Clear();
+            _recoveredVids.Clear();
             _forceProtoSyncVids.Clear();
             _localEvaVids.Clear();
             _lastLocalReadyVid = string.Empty;
@@ -217,8 +223,94 @@ namespace KSPCoop.Client
         {
             if (!_net.IsConnected || HighLogic.LoadedScene != GameScenes.FLIGHT || origin == null) return;
             string vid = origin.id.ToString();
-            if (HasAuthority(vid))
-                _pendingProtoSendAt[vid] = Time.unscaledTime + 0.1f;
+            if (!HasAuthority(vid))
+            {
+                // A Co-Pilot must not create a second copy of the same experiment report.
+                RemoveScienceDataLocally(origin, data);
+                ScreenMessages.PostScreenMessage("[Co-op] Научные данные собирает основной пилот.", 3f, ScreenMessageStyle.UPPER_CENTER);
+                return;
+            }
+            _pendingProtoSendAt[vid] = Time.unscaledTime + 0.1f;
+        }
+
+        private static void RemoveScienceDataLocally(Vessel origin, ScienceData data)
+        {
+            if (origin?.parts == null || data == null) return;
+            string subject = data.subjectID ?? string.Empty;
+            for (int i = 0; i < origin.parts.Count; i++)
+            {
+                Part p = origin.parts[i];
+                if (p?.Modules == null) continue;
+                for (int m = 0; m < p.Modules.Count; m++)
+                {
+                    PartModule mod = p.Modules[m];
+                    if (mod is ModuleScienceExperiment mse)
+                    {
+                        ScienceData[] local = mse.GetData();
+                        if (local == null) continue;
+                        for (int d = 0; d < local.Length; d++)
+                        {
+                            if (local[d] != null && string.Equals(local[d].subjectID, subject, StringComparison.Ordinal))
+                            {
+                                try { _mseExperimentDataField?.SetValue(mse, null); } catch { }
+                                try { mse.Deployed = false; } catch { }
+                                try { mse.Inoperable = true; } catch { }
+                            }
+                        }
+                    }
+                    else if (mod is ModuleScienceContainer msc)
+                    {
+                        ScienceData[] local = msc.GetData();
+                        if (local == null) continue;
+                        for (int d = 0; d < local.Length; d++)
+                        {
+                            if (local[d] != null && string.Equals(local[d].subjectID, subject, StringComparison.Ordinal))
+                            {
+                                try { msc.RemoveData(local[d]); } catch { }
+                            }
+                        }
+                    }
+                }
+            }
+            try { MonoUtilities.RefreshPartContextWindow(origin.rootPart); } catch { }
+        }
+
+        private static void SetScienceEventsEnabled(Vessel v, bool enabled)
+        {
+            if (v?.parts == null) return;
+            for (int i = 0; i < v.parts.Count; i++)
+            {
+                Part p = v.parts[i];
+                if (p?.Modules == null) continue;
+                for (int m = 0; m < p.Modules.Count; m++)
+                {
+                    PartModule mod = p.Modules[m];
+                    if (mod is ModuleScienceExperiment)
+                    {
+                        SetEventEnabled(mod, "DeployExperiment", enabled);
+                        SetEventEnabled(mod, "CollectDataExternalEvent", enabled);
+                        SetEventEnabled(mod, "ResetExperiment", enabled);
+                    }
+                    else if (mod is ModuleScienceContainer)
+                    {
+                        SetEventEnabled(mod, "CollectAllEvent", enabled);
+                        SetEventEnabled(mod, "CollectDataExternalEvent", enabled);
+                    }
+                }
+            }
+        }
+
+        private static void SetEventEnabled(PartModule module, string eventName, bool enabled)
+        {
+            try
+            {
+                if (module.Events == null || !module.Events.Contains(eventName)) return;
+                BaseEvent ev = module.Events[eventName];
+                if (ev == null) return;
+                ev.active = enabled;
+                ev.guiActive = enabled;
+            }
+            catch { }
         }
 
         private void OnStageActivate(int stage)
@@ -343,6 +435,10 @@ namespace KSPCoop.Client
         private void OnLevelLoaded(GameScenes scene)
         {
             _isSceneTransitioning = false;
+            if (scene == GameScenes.FLIGHT)
+            {
+                DedupeVesselsByGuid();
+            }
             if (scene != GameScenes.FLIGHT)
             {
                 _coPilotVesselId = string.Empty;
@@ -618,6 +714,7 @@ namespace KSPCoop.Client
                         active.gravityMultiplier = 1.0;
                         if (active.situation != Vessel.Situations.PRELAUNCH)
                             SetVesselPartsKinematic(active, false);
+                        SetScienceEventsEnabled(active, true);
                         OnLocalPilotReady?.Invoke();
                     }
                     else if (IsActingAsCoPilotOn(vid))
@@ -651,6 +748,8 @@ namespace KSPCoop.Client
                         {
                             ApplyCoPilotTelemetry(active, cpTelemetry);
                         }
+
+                        SetScienceEventsEnabled(active, false);
                     }
 
                     if (!IsActingAsCoPilotOn(vid) && (!_authorities.TryGetValue(vid, out int owner) || owner == 0))
@@ -1076,6 +1175,20 @@ namespace KSPCoop.Client
             if (body == null) return;
 
             Enum.TryParse(pkt.Situation, out Vessel.Situations sit);
+
+            // Reject stale/out-of-order packets BEFORE touching ProtoVessel or Orbit.
+            // Previously the orbit was updated first and the stale check happened later,
+            // which made the friend's M-map trajectory flicker backwards on packet reordering.
+            if (_interpCache.TryGetValue(pkt.VesselId, out InterpolationTarget stalePrev)
+                && stalePrev != null && stalePrev.Body == body
+                && stalePrev.OwnerPlayerId == pkt.OwnerPlayerId)
+            {
+                bool staleSeq = pkt.SequenceNumber > 0 && stalePrev.SequenceNumber > 0
+                    && pkt.SequenceNumber <= stalePrev.SequenceNumber;
+                bool staleUt = !(pkt.SequenceNumber > 0 && stalePrev.SequenceNumber > 0)
+                    && pkt.UniversalTime < stalePrev.PacketUt - 0.05;
+                if (staleSeq || staleUt) return;
+            }
 
             // 1. Locate or update ProtoVessel directly in flightState (for Tracking Station, Map, and Scene Loads)
             ProtoVessel pv = null;
@@ -1953,6 +2066,18 @@ namespace KSPCoop.Client
                     continue;
                 }
 
+                // Remote EVA Kerbal: drive the predicted pose directly. The generic Lerp
+                // path made the Kerbal visibly jitter because ragdoll parts were chasing
+                // a moving target every physics tick.
+                if (v.vesselType == VesselType.EVA)
+                {
+                    SetVesselPartsKinematic(v, true);
+                    SetVesselWorldPose(v, targetWorldPos, targetWorldRot);
+                    v.SetWorldVelocity(targetWorldVel);
+                    EnsureRemoteEvaVisible(v, distMeters);
+                    continue;
+                }
+
                 // Remote vessel inside local 50km visual bubble:
                 Vector3d currentPos = v.GetWorldPos3D();
                 Vector3d posDiff = targetWorldPos - currentPos;
@@ -2231,6 +2356,9 @@ namespace KSPCoop.Client
         private static string ComputePartStateSignature(Vessel v)
         {
             if (v?.parts == null) return string.Empty;
+            if (v.vesselType == VesselType.Debris || v.vesselType == VesselType.EVA
+                || v.vesselType == VesselType.Flag || v.vesselType == VesselType.SpaceObject)
+                return string.Empty;
             var sb = new System.Text.StringBuilder(512);
             for (int i = 0; i < v.parts.Count; i++)
             {
@@ -2279,6 +2407,8 @@ namespace KSPCoop.Client
                     if (string.Equals(localNode.ToString(), remoteNode.ToString(), StringComparison.Ordinal))
                         continue;
                     mod.Load(remoteNode);
+                    if (mod is ModuleParachute chute)
+                        SyncParachuteVisual(chute, remoteNode);
                     refreshed = true;
                 }
                 catch { }
@@ -2287,6 +2417,39 @@ namespace KSPCoop.Client
             {
                 try { MonoUtilities.RefreshPartContextWindow(p); } catch { }
             }
+        }
+
+        private static void SyncParachuteVisual(ModuleParachute chute, ConfigNode node)
+        {
+            if (chute == null || node == null) return;
+            string state = node.GetValue("persistentState");
+            if (string.IsNullOrEmpty(state)) state = chute.persistentState;
+            try
+            {
+                if (state == "DEPLOYED")
+                {
+                    chute.deploymentState = ModuleParachute.deploymentStates.DEPLOYED;
+                    _chuteFullyDeployedMethod?.Invoke(chute, null);
+                }
+                else if (state == "SEMIDEPLOYED")
+                {
+                    chute.deploymentState = ModuleParachute.deploymentStates.SEMIDEPLOYED;
+                    _chuteSemiDeployedMethod?.Invoke(chute, null);
+                }
+                else if (state == "ACTIVE")
+                {
+                    // Deploy() early-outs if deploymentState is already non-STOWED.
+                    // Reset it first so the canopy animation actually starts on the remote client.
+                    chute.deploymentState = ModuleParachute.deploymentStates.STOWED;
+                    chute.persistentState = "STOWED";
+                    chute.Deploy();
+                }
+                else if (state == "CUT")
+                {
+                    chute.deploymentState = ModuleParachute.deploymentStates.CUT;
+                }
+            }
+            catch { }
         }
 
         private static ProtoPartModuleSnapshot FindModuleSnapshotByOrdinal(PartModule module, ProtoPartSnapshot pps, int targetOrdinal)
@@ -2411,6 +2574,17 @@ namespace KSPCoop.Client
 
         private static readonly FieldInfo _firstStatsField = typeof(VesselPrecalculate).GetField(
             "firstStatsRunComplete",
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+
+        private static readonly MethodInfo _chuteSemiDeployedMethod = typeof(ModuleParachute).GetMethod(
+            "OnParachuteSemiDeployed",
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        private static readonly MethodInfo _chuteFullyDeployedMethod = typeof(ModuleParachute).GetMethod(
+            "OnParachuteFullyDeployed",
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+
+        private static readonly FieldInfo _mseExperimentDataField = typeof(ModuleScienceExperiment).GetField(
+            "experimentData",
             BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
 
         private static void EnsureRemoteDiscovered(Vessel v)
@@ -2578,9 +2752,12 @@ namespace KSPCoop.Client
 
                 if (!TryRepairProtoVesselOrbit(proto, protoPkt.VesselId, out _))
                 {
-                    Debug.LogWarning($"[KSPCoop] Deferred remote proto '{protoPkt.VesselName}': no valid orbit yet in {HighLogic.LoadedScene}.");
+                    _invalidProtoBackoffUntil[protoPkt.VesselId] = Time.unscaledTime + 2.0f;
+                    CoopDiagnostics.Throttled($"proto_defer_{protoPkt.VesselId}", 10f, "Proto", 0,
+                        protoPkt.VesselId, $"Deferred proto '{protoPkt.VesselName}': invalid orbit in {HighLogic.LoadedScene}.");
                     return;
                 }
+                _invalidProtoBackoffUntil.Remove(protoPkt.VesselId);
 
                 var pList = HighLogic.CurrentGame.flightState.protoVessels;
                 int pIdx = pList.FindIndex(x => x != null && x.vesselID == guid);
@@ -2613,6 +2790,19 @@ namespace KSPCoop.Client
                 if (vesselNode == null) vesselNode = node;
 
                 if (!Guid.TryParse(protoPkt.VesselId, out Guid protoGuid))
+                    return;
+
+                // Drop echoes of our own vessels before constructing a ProtoVessel. This was
+                // the other half of the proto ping-pong loop between host and client.
+                if (HasAuthority(protoPkt.VesselId) && !IsActingAsCoPilotOn(protoPkt.VesselId))
+                    return;
+                if (FlightGlobals.ActiveVessel != null && FlightGlobals.ActiveVessel.id == protoGuid)
+                    return;
+
+                // Backoff for protos we cannot validate yet. The old code constructed a new
+                // ProtoVessel and wrote a warning for every packet, which burned tens of GB.
+                if (_invalidProtoBackoffUntil.TryGetValue(protoPkt.VesselId, out float invalidUntil)
+                    && Time.unscaledTime < invalidUntil)
                     return;
 
                 // Editor and Space Center must never instantiate remote Vessels. Only update
@@ -2651,9 +2841,12 @@ namespace KSPCoop.Client
 
                     if (!TryRepairProtoVesselOrbit(proto, protoPkt.VesselId, out _))
                     {
-                        Debug.LogWarning($"[KSPCoop] Ignoring remote proto update '{protoPkt.VesselName}': invalid orbit and no fresh telemetry.");
+                        _invalidProtoBackoffUntil[protoPkt.VesselId] = Time.unscaledTime + 2.0f;
+                        CoopDiagnostics.Throttled($"proto_defer_{protoPkt.VesselId}", 10f, "Proto", 0,
+                            protoPkt.VesselId, $"Ignored proto update '{protoPkt.VesselName}': invalid orbit.");
                         return;
                     }
+                    _invalidProtoBackoffUntil.Remove(protoPkt.VesselId);
 
                     bool partCountChanged = existing.loaded && existing.parts != null && proto.protoPartSnapshots != null
                         && proto.protoPartSnapshots.Count != existing.parts.Count;
@@ -2877,10 +3070,13 @@ namespace KSPCoop.Client
 
                     if (!TryRepairProtoVesselOrbit(proto, protoPkt.VesselId, out _))
                     {
-                        Debug.LogWarning($"[KSPCoop] Deferred remote proto '{protoPkt.VesselName}': no valid orbit yet in {HighLogic.LoadedScene}.");
+                        _invalidProtoBackoffUntil[protoPkt.VesselId] = Time.unscaledTime + 2.0f;
+                        CoopDiagnostics.Throttled($"proto_defer_{protoPkt.VesselId}", 10f, "Proto", 0,
+                            protoPkt.VesselId, $"Deferred proto '{protoPkt.VesselName}': invalid orbit in {HighLogic.LoadedScene}.");
                         RequestFreshProto(protoPkt.VesselId);
                         return;
                     }
+                    _invalidProtoBackoffUntil.Remove(protoPkt.VesselId);
 
                     HighLogic.CurrentGame.flightState.protoVessels.Add(proto);
                     proto.Load(HighLogic.CurrentGame.flightState);
@@ -3147,6 +3343,18 @@ namespace KSPCoop.Client
             string vid = v.id.ToString();
             if (!force && IsActingAsCoPilotOn(vid)) return;
 
+            // Hard per-vessel send limiter. OnVesselWasModified can fire many times per
+            // physics frame for debris, and without this the two clients echo ProtoVessels
+            // in a loop until KSP runs out of memory (the 32 GB leak in the field log).
+            float nowSend = Time.unscaledTime;
+            if (!force && _lastProtoSentAt.TryGetValue(vid, out float lastSend) && nowSend - lastSend < 0.5f)
+            {
+                if (!_pendingProtoSendAt.ContainsKey(vid))
+                    _pendingProtoSendAt[vid] = nowSend + 0.5f;
+                return;
+            }
+            _lastProtoSentAt[vid] = nowSend;
+
             VesselProtoPacket vp = BuildVesselProtoPacket(v);
             byte[] framed = PacketSerializer.SerializeVesselProto(vp);
             if (framed.Length > PacketSerializer.MaxPacketSize)
@@ -3335,6 +3543,8 @@ namespace KSPCoop.Client
             if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected) return;
             if (HighLogic.LoadedScene != GameScenes.FLIGHT || v == null) return;
             if (!IsSyncableVesselType(v.vesselType)) return;
+            if (v.vesselType == VesselType.Debris || v.vesselType == VesselType.EVA
+                || v.vesselType == VesselType.Flag || v.vesselType == VesselType.SpaceObject) return;
             string vid = v.id.ToString();
             if (!HasAuthority(vid) || IsActingAsCoPilotOn(vid)) return;
             _pendingProtoSendAt[vid] = Time.unscaledTime + delay;
@@ -3395,6 +3605,7 @@ namespace KSPCoop.Client
             // onFlightReady fires before onLevelWasLoadedGUIReady; clear transition flag immediately
             // so Revert to Launch / new launch ALWAYS broadcasts the active vessel proto & pad occupancy!
             _isSceneTransitioning = false;
+            DedupeVesselsByGuid();
 
             // Keep any remote vessels cleanly on rails, unloaded, and locked at load=1m BEFORE LaunchPad physics runs
             if (FlightGlobals.Vessels != null)
@@ -3634,6 +3845,47 @@ namespace KSPCoop.Client
             }
         }
 
+        private static void DedupeVesselsByGuid()
+        {
+            if (FlightGlobals.Vessels == null) return;
+            var groups = new Dictionary<Guid, List<Vessel>>();
+            for (int i = 0; i < FlightGlobals.Vessels.Count; i++)
+            {
+                Vessel v = FlightGlobals.Vessels[i];
+                if (v == null) continue;
+                if (!groups.TryGetValue(v.id, out var list))
+                {
+                    list = new List<Vessel>();
+                    groups[v.id] = list;
+                }
+                list.Add(v);
+            }
+
+            foreach (var kv in groups)
+            {
+                if (kv.Value.Count <= 1) continue;
+                Vessel keep = null;
+                if (FlightGlobals.ActiveVessel != null && kv.Value.Contains(FlightGlobals.ActiveVessel))
+                    keep = FlightGlobals.ActiveVessel;
+                else
+                    keep = kv.Value[0];
+
+                for (int i = 0; i < kv.Value.Count; i++)
+                {
+                    Vessel dup = kv.Value[i];
+                    if (dup == null || dup == keep) continue;
+                    try
+                    {
+                        if (dup.loaded) dup.Unload();
+                        FlightGlobals.RemoveVessel(dup);
+                        if (dup.gameObject != null) UnityEngine.Object.Destroy(dup.gameObject);
+                        CoopDiagnostics.Info("Dedupe", 0, kv.Key.ToString(), "Removed duplicate Vessel instance.");
+                    }
+                    catch { }
+                }
+            }
+        }
+
         private void OnVesselRecovered(ProtoVessel pv, bool quick)
         {
             // onGameSceneLoadRequested sets _isSceneTransitioning BEFORE onVesselRecovered fires, so never guard on _isSceneTransitioning!
@@ -3643,6 +3895,28 @@ namespace KSPCoop.Client
             {
                 ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_CANNOT_RECOVER_REMOTE"), 4f, ScreenMessageStyle.UPPER_CENTER);
                 return;
+            }
+            if (!_recoveredVids.Add(vid))
+            {
+                ScreenMessages.PostScreenMessage("[Co-op] Этот корабль уже был возвращён.", 4f, ScreenMessageStyle.UPPER_CENTER);
+                return;
+            }
+
+            DedupeVesselsByGuid();
+            if (Guid.TryParse(vid, out Guid recGuid))
+            {
+                for (int i = FlightGlobals.Vessels.Count - 1; i >= 0; i--)
+                {
+                    Vessel rv = FlightGlobals.Vessels[i];
+                    if (rv == null || rv.id != recGuid || rv == FlightGlobals.ActiveVessel) continue;
+                    try
+                    {
+                        if (rv.loaded) rv.Unload();
+                        FlightGlobals.RemoveVessel(rv);
+                        if (rv.gameObject != null) UnityEngine.Object.Destroy(rv.gameObject);
+                    }
+                    catch { }
+                }
             }
             _recentlyRemovedUntil[vid] = Time.unscaledTime + 6.0f;
             _authorities.Remove(vid);
