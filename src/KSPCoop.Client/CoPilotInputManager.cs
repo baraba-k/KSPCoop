@@ -356,7 +356,6 @@ namespace KSPCoop.Client
         {
             if (FlightGlobals.ActiveVessel == null || act.VesselId != FlightGlobals.ActiveVessel.id.ToString()) return;
             if (act.PlayerId == _net.LocalPlayerId) return;
-            if (!isVesselAuthority) return;
 
             ApplyDiscreteActionLocally(FlightGlobals.ActiveVessel, act);
         }

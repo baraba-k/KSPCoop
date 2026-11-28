@@ -63,6 +63,17 @@ namespace KSPCoop.Client
                 Vector3d srfVel = GetWorldSrfVel();
                 return Body != null ? (srfVel + Body.getRFrmVel(worldPos)) : srfVel;
             }
+            public Vector3d GetWorldRbVel(Vector3d worldPos)
+            {
+                // KSP's VesselPrecalculate uses rotating-frame velocity when Body.inverseRotation is true (<100km on Kerbin),
+                // and inertial velocity above that. Vessel.SetWorldVelocity writes directly to Part.rb.velocity (Krakensbane-relative).
+                Vector3d vel = GetWorldSrfVel();
+                if (Body != null && !Body.inverseRotation)
+                {
+                    vel += Body.getRFrmVel(worldPos);
+                }
+                return vel - Krakensbane.GetFrameVelocity();
+            }
         }
 
         private readonly Dictionary<string, InterpolationTarget> _interpCache =
@@ -490,7 +501,8 @@ namespace KSPCoop.Client
             bool orbitValid = o != null && IsValidOrbit(o.semiMajorAxis, o.eccentricity, o.inclination, o.LAN, o.argumentOfPeriapsis, o.meanAnomalyAtEpoch, o.epoch);
             if (!IsValidVector3d(relPos)) relPos = Vector3d.zero;
             if (!IsValidVector3d(relVel)) relVel = Vector3d.zero;
-            Quaternion srfRot = IsValidQuaternion(v.srfRelRotation) ? v.srfRelRotation : Quaternion.identity;
+            Quaternion rawWorldRot = (v.vesselTransform != null) ? (invBodyRot * v.vesselTransform.rotation) : v.srfRelRotation;
+            Quaternion srfRot = IsValidQuaternion(rawWorldRot) ? rawWorldRot : Quaternion.identity;
 
             var pkt = new VesselStatePacket
             {
@@ -684,7 +696,28 @@ namespace KSPCoop.Client
 
             ApplyResourceRatios(v, pkt);
 
-            // Apply discrete stage and control states
+            // Apply discrete stage, parachute, and control states
+            if (isCoPilot && v.loaded && pkt.CurrentStage < v.currentStage && v.parts != null)
+            {
+                // Execute stage transitions locally for Co-Pilot so engines, decouplers & parachutes fire in sync
+                int steps = Math.Min(5, v.currentStage - pkt.CurrentStage);
+                for (int s = 0; s < steps; s++)
+                {
+                    try { KSP.UI.Screens.StageManager.ActivateNextStage(); } catch { break; }
+                }
+                for (int i = 0; i < v.parts.Count; i++)
+                {
+                    Part p = v.parts[i];
+                    if (p?.Modules == null || p.inverseStage < pkt.CurrentStage) continue;
+                    for (int m = 0; m < p.Modules.Count; m++)
+                    {
+                        if (p.Modules[m] is ModuleParachute mp && mp.deploymentState == ModuleParachute.deploymentStates.STOWED)
+                        {
+                            try { mp.Deploy(); } catch { }
+                        }
+                    }
+                }
+            }
             v.currentStage = pkt.CurrentStage;
             if (!isCoPilot || IsLocalCoPilotAdjustingThrottle == null || !IsLocalCoPilotAdjustingThrottle())
             {
@@ -693,6 +726,13 @@ namespace KSPCoop.Client
                     ApplyAuthoritativeThrottleToInput?.Invoke(pkt.MainThrottle);
             }
             v.ActionGroups.SetGroup(KSPActionGroup.SAS, pkt.SasEnabled);
+            if (isCoPilot && v.Autopilot != null)
+            {
+                if (pkt.SasEnabled && !v.Autopilot.Enabled)
+                    try { v.Autopilot.Enable(); } catch { }
+                else if (!pkt.SasEnabled && v.Autopilot.Enabled)
+                    try { v.Autopilot.Disable(); } catch { }
+            }
             v.ActionGroups.SetGroup(KSPActionGroup.RCS, pkt.RcsEnabled);
             v.ActionGroups.SetGroup(KSPActionGroup.Gear, pkt.GearDown);
             v.ActionGroups.SetGroup(KSPActionGroup.Light, pkt.LightsOn);
@@ -961,9 +1001,9 @@ namespace KSPCoop.Client
             if (firstPacket && isCoPilot && HighLogic.LoadedScene == GameScenes.FLIGHT && v.loaded)
             {
                 Vector3d snapPos = newTarget.GetWorldPos();
-                v.SetPosition(snapPos);
                 v.SetRotation(newTarget.GetWorldRot(), false);
-                v.SetWorldVelocity(newTarget.GetWorldObtVel(snapPos));
+                v.SetPosition(snapPos);
+                v.SetWorldVelocity(newTarget.GetWorldRbVel(snapPos));
             }
         }
 
@@ -1148,24 +1188,44 @@ namespace KSPCoop.Client
                     if (isActive && IsActingAsCoPilotOn(vid))
                     {
                         _coPilotVesselId = string.Empty;
+                        v.gravityMultiplier = 1.0;
                         SetVesselPartsKinematic(v, false);
                         CoopDiagnostics.Warn("CoPilot", _net.LocalPlayerId, vid, "Telemetry timed out (>2.5s); restored native PhysX.");
                     }
                     else if (!isActive && !v.packed)
                     {
+                        v.gravityMultiplier = 1.0;
                         SetVesselPartsKinematic(v, false);
                         try { v.GoOnRails(); } catch { }
                     }
                     continue;
                 }
 
-                // Ensure remote vessel within 50km visual range is loaded and visible
+                // Ensure remote vessel within 50km visual range is loaded at live coordinates
                 if (!v.loaded && (isActive || distMeters <= 50000.0))
                 {
                     try
                     {
-                        v.SetPosition(t.GetWorldPos());
+                        Vector3d loadPos = t.GetWorldPos();
+                        if (v.protoVessel != null && t.Body != null)
+                        {
+                            t.Body.GetLatLonAlt(loadPos, out double lLat, out double lLon, out double lAlt);
+                            if (IsFinite(lLat) && IsFinite(lLon) && IsFinite(lAlt))
+                            {
+                                v.protoVessel.latitude = lLat;
+                                v.protoVessel.longitude = lLon;
+                                v.protoVessel.altitude = lAlt;
+                            }
+                            if (Enum.TryParse(t.Situation, out Vessel.Situations lSit))
+                            {
+                                v.protoVessel.situation = lSit;
+                                v.protoVessel.landed = (lSit == Vessel.Situations.LANDED || lSit == Vessel.Situations.PRELAUNCH);
+                                v.protoVessel.splashed = (lSit == Vessel.Situations.SPLASHED);
+                            }
+                        }
                         v.Load();
+                        v.SetRotation(t.GetWorldRot(), false);
+                        v.SetPosition(loadPos);
                     }
                     catch { }
                 }
@@ -1211,22 +1271,23 @@ namespace KSPCoop.Client
                 t.BodyRelPos += t.BodyRelVel * Time.fixedDeltaTime;
                 Vector3d targetWorldPos = t.GetWorldPos();
                 Quaternion targetWorldRot = t.GetWorldRot();
-                Vector3d targetWorldVel = t.GetWorldObtVel(targetWorldPos);
+                Vector3d targetWorldVel = t.GetWorldRbVel(targetWorldPos);
 
-                // Between 1.5km and 5km: keep packed (on rails) so 3D mesh & engine plumes render smoothly with ZERO PhysX Kraken!
+                // Between 1.5km and 50km (if landed): keep packed (on rails) so 3D mesh renders cleanly
                 if (!isActive && !inPhysicsBubble)
                 {
-                    v.SetPosition(targetWorldPos);
                     v.SetRotation(targetWorldRot, false);
+                    v.SetPosition(targetWorldPos);
                     v.ctrlState.mainThrottle = t.Throttle;
                     continue;
                 }
 
                 if (isActive && IsActingAsCoPilotOn(vid))
                 {
-                    // Co-Pilot on active vessel: NEVER set rb.isKinematic=true on ActiveVessel (breaks KSP FlightIntegrator/camera/ocean!).
-                    // Keep dynamic rigidbodies with gravity disabled, zero angular velocity, and pure obt_velocity matching.
+                    // Co-Pilot on active vessel: disable KSP gravityMultiplier (prevents -9.81 m/s^2 gravity drift/jitter)
+                    // and keep dynamic rigidbodies with velocity matched directly in KSP's physics frame.
                     v.IgnoreGForces(10);
+                    v.gravityMultiplier = 0.0;
                     if (Enum.TryParse(t.Situation, out Vessel.Situations targetSit))
                         v.situation = targetSit;
 
@@ -1263,9 +1324,8 @@ namespace KSPCoop.Client
 
                     if (posError.sqrMagnitude > 2500.0)
                     {
-                        // Never call GoOnRails/GoOffRails in FixedUpdate (GoOffRails overwrites SetPosition/SetWorldVelocity with stale orbit!).
-                        v.SetPosition(targetWorldPos);
                         v.SetRotation(targetWorldRot, false);
+                        v.SetPosition(targetWorldPos);
                         v.SetWorldVelocity(targetWorldVel);
                     }
                     else
@@ -1284,7 +1344,7 @@ namespace KSPCoop.Client
                     continue;
                 }
 
-                // Remote vessel inside local physics bubble:
+                // Remote vessel inside local 50km visual bubble:
                 Vector3d currentPos = v.GetWorldPos3D();
                 Vector3d posDiff = targetWorldPos - currentPos;
                 bool dockingActive = IsDockingMagnetActiveBetween(FlightGlobals.ActiveVessel, v);
@@ -1292,6 +1352,7 @@ namespace KSPCoop.Client
                 if (dockingActive)
                 {
                     // During docking magnet capture (<15m), keep dynamic rigidbodies so docking ports couple cleanly
+                    v.gravityMultiplier = 1.0;
                     SetVesselPartsKinematic(v, false);
                     if (v.rootPart != null && v.rootPart.rb != null && !v.rootPart.rb.isKinematic)
                     {
@@ -1300,17 +1361,18 @@ namespace KSPCoop.Client
                 }
                 else
                 {
+                    v.gravityMultiplier = 0.0;
                     SetVesselPartsKinematic(v, true);
                     if (posDiff.sqrMagnitude > 2500.0)
                     {
-                        v.SetPosition(targetWorldPos);
                         v.SetRotation(targetWorldRot, false);
+                        v.SetPosition(targetWorldPos);
                     }
                     else
                     {
                         float lerpFactor = Mathf.Clamp01(Time.fixedDeltaTime * 12f);
-                        v.SetPosition(Vector3d.Lerp(currentPos, targetWorldPos, lerpFactor));
                         v.SetRotation(Quaternion.Slerp(v.transform.rotation, targetWorldRot, lerpFactor), false);
+                        v.SetPosition(Vector3d.Lerp(currentPos, targetWorldPos, lerpFactor));
                     }
                     v.SetWorldVelocity(targetWorldVel);
                 }
@@ -1611,6 +1673,10 @@ namespace KSPCoop.Client
             }
         }
 
+        private static readonly FieldInfo _scaledTargetsField = typeof(KSP.UI.Screens.SpaceTracking).GetField(
+            "scaledTargets",
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+
         private static void RefreshTrackingStationList(Vessel newlyAdded = null)
         {
             if (HighLogic.LoadedScene != GameScenes.TRACKSTATION) return;
@@ -1618,24 +1684,42 @@ namespace KSPCoop.Client
             if (st == null) return;
             try
             {
-                BindingFlags bf = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
-                if (newlyAdded != null)
+                // Ensure every vessel has a valid MapObject before SpaceTracking populates scaledTargets;
+                // never call onVesselDestroyed on a live vessel because it destroys v.mapObject!
+                if (FlightGlobals.Vessels != null)
                 {
-                    MethodInfo onDestroyedMi = typeof(KSP.UI.Screens.SpaceTracking).GetMethod("onVesselDestroyed", bf);
-                    MethodInfo onCreatedMi = typeof(KSP.UI.Screens.SpaceTracking).GetMethod("onVesselCreated", bf);
-                    if (onCreatedMi != null)
+                    for (int i = 0; i < FlightGlobals.Vessels.Count; i++)
                     {
-                        try { onDestroyedMi?.Invoke(st, new object[] { newlyAdded }); } catch { }
-                        onCreatedMi.Invoke(st, new object[] { newlyAdded });
-                        return;
+                        EnsureOrbitRenderer(FlightGlobals.Vessels[i]);
                     }
                 }
-                MethodInfo clearMi = typeof(KSP.UI.Screens.SpaceTracking).GetMethod("ClearUIList", bf);
-                clearMi?.Invoke(st, null);
+
+                // Prune any null MapObject entries from scaledTargets so buildVesselsList rebinds valid MapObjects
+                if (_scaledTargetsField != null && _scaledTargetsField.GetValue(st) is System.Collections.IDictionary dict)
+                {
+                    var staleKeys = new List<object>();
+                    foreach (System.Collections.DictionaryEntry de in dict)
+                    {
+                        var vKey = de.Key as Vessel;
+                        var mVal = de.Value as MapObject;
+                        if (vKey == null || mVal == null || vKey.mapObject != mVal)
+                        {
+                            staleKeys.Add(de.Key);
+                        }
+                    }
+                    for (int i = 0; i < staleKeys.Count; i++)
+                    {
+                        dict.Remove(staleKeys[i]);
+                    }
+                }
+
+                BindingFlags bf = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
                 MethodInfo buildMi = typeof(KSP.UI.Screens.SpaceTracking).GetMethod("buildVesselsList", bf);
-                buildMi?.Invoke(st, null);
-                MethodInfo constructMi = typeof(KSP.UI.Screens.SpaceTracking).GetMethod("ConstructUIList", bf);
-                constructMi?.Invoke(st, null);
+                if (buildMi != null)
+                {
+                    // buildVesselsList internally clears UI, updates scaledTargets, and calls ConstructUIList once
+                    buildMi.Invoke(st, null);
+                }
             }
             catch { }
         }
@@ -1914,12 +1998,15 @@ namespace KSPCoop.Client
                 }
                 else if (IsActingAsCoPilotOn(vid))
                 {
+                    FlightGlobals.ActiveVessel.gravityMultiplier = 0.0;
                     if (_interpCache.TryGetValue(vid, out var cpTarget) && cpTarget.Body != null)
                     {
                         try
                         {
+                            Vector3d snapPos = cpTarget.GetWorldPos();
                             FlightGlobals.ActiveVessel.SetRotation(cpTarget.GetWorldRot(), false);
-                            FlightGlobals.ActiveVessel.SetWorldVelocity(cpTarget.GetWorldObtVel(FlightGlobals.ActiveVessel.GetWorldPos3D()));
+                            FlightGlobals.ActiveVessel.SetPosition(snapPos);
+                            FlightGlobals.ActiveVessel.SetWorldVelocity(cpTarget.GetWorldRbVel(snapPos));
                         }
                         catch { }
                     }
@@ -1936,6 +2023,7 @@ namespace KSPCoop.Client
                 else if (!IsActingAsCoPilotOn(vid))
                 {
                     _coPilotVesselId = string.Empty;
+                    FlightGlobals.ActiveVessel.gravityMultiplier = 1.0;
                     if (FlightGlobals.ActiveVessel.situation != Vessel.Situations.PRELAUNCH)
                     {
                         SetVesselPartsKinematic(FlightGlobals.ActiveVessel, false);

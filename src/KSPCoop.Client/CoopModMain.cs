@@ -36,6 +36,8 @@ namespace KSPCoop.Client
         private string _pendingBoardVesselId = string.Empty;
         private CoPilotRole _pendingBoardRole = CoPilotRole.Observer;
         private bool _pendingBoardForceNow = false;
+        private string _intendedBoardVesselId = string.Empty;
+        private CoPilotRole _intendedBoardRole = CoPilotRole.Observer;
 
         private string[] TabTitles
         {
@@ -232,8 +234,14 @@ namespace KSPCoop.Client
             };
             VesselSync.OnAutoJoinedRemoteVessel = vid =>
             {
-                CoPilotInput.JoinVesselAsCoPilot(vid, CoPilotRole.Observer);
-                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_JOINED_OBSERVER"), 4f, ScreenMessageStyle.UPPER_CENTER);
+                CoPilotRole role = (!string.IsNullOrEmpty(_intendedBoardVesselId) && _intendedBoardVesselId == vid)
+                    ? _intendedBoardRole
+                    : CoPilotRole.Observer;
+                CoPilotInput.JoinVesselAsCoPilot(vid, role);
+                if (role == CoPilotRole.Observer)
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_JOINED_OBSERVER"), 4f, ScreenMessageStyle.UPPER_CENTER);
+                else
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_ROLE_ASSIGNED", role), 3f, ScreenMessageStyle.UPPER_CENTER);
             };
             VesselSync.OnLocalPilotReady = () =>
             {
@@ -428,6 +436,7 @@ namespace KSPCoop.Client
                 InputLockManager.RemoveControlLock("KSPCoop_CoPilotLock");
                 _pendingBoardVesselId = string.Empty;
                 _pendingBoardForceNow = false;
+                _intendedBoardVesselId = string.Empty;
                 _lastFlightCoPilotVesselId = string.Empty;
             }
             if (scene == GameScenes.MAINMENU || HighLogic.CurrentGame == null)
@@ -1388,6 +1397,8 @@ namespace KSPCoop.Client
 
             if (hasLivePilot)
             {
+                _intendedBoardVesselId = vesselId;
+                _intendedBoardRole = role;
                 VesselSync.SetCoPilotTarget(vesselId);
                 VesselSync.RequestFreshProto(vesselId);
                 CoPilotInput.JoinVesselAsCoPilot(vesselId, role);
