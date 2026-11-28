@@ -167,6 +167,7 @@ namespace KSPCoop.Client
             CoPilotInput = new CoPilotInputManager(Net);
             TimeSync = new TimeSyncManager(Net);
             TimeSync.IsAnyRemoteVesselWithin = meters => VesselSync.IsAnyRemoteVesselWithin(meters);
+            TimeSync.IsHostFunc = () => IsHosting;
 
             VesselSync.IsLocalCoPilotAdjustingThrottle = () => CoPilotInput.IsAdjustingThrottle();
             VesselSync.ApplyAuthoritativeThrottleToInput = t => CoPilotInput.ApplyThrottleToFlightInput(t);

@@ -26,6 +26,7 @@ namespace KSPCoop.Client
         private bool _wasActivePacked = true;
 
         public Func<double, bool> IsAnyRemoteVesselWithin { get; set; }
+        public Func<bool> IsHostFunc { get; set; }
 
         public double EstimatedServerUtc => _serverUtc;
         public WarpStatePacket CurrentWarpState => _latestWarpState;
@@ -52,8 +53,11 @@ namespace KSPCoop.Client
         {
             if (!_net.IsConnected) return;
 
-            // Advance local estimate of server UTC every frame so it does not lag between 1 Hz server heartbeats!
-            _serverUtc += Time.unscaledDeltaTime * _serverWarpRate;
+            // Advance local estimate of server UTC using simulation deltaTime in Flight (avoid false drift during yellow-clock FPS lag)
+            float dtAdvance = (HighLogic.LoadedScene == GameScenes.FLIGHT && TimeWarp.CurrentRateIndex == 0 && !FlightDriver.Pause)
+                ? Time.deltaTime
+                : Time.unscaledDeltaTime;
+            _serverUtc += dtAdvance * _serverWarpRate;
 
             // Never manipulate TimeWarp or UT in MainMenu or VAB/SPH editors
             if (HighLogic.LoadedScene == GameScenes.MAINMENU || HighLogic.LoadedSceneIsEditor || HighLogic.CurrentGame == null)
@@ -61,7 +65,7 @@ namespace KSPCoop.Client
 
             // NEVER jump UT with Planetarium.SetUniversalTime while in Flight scene!
             // In Flight, jumping UT breaks physics integration, joint solvers, and terrain colliders (rocket freezes).
-            // Only hard-set UT when in SpaceCenter or TrackingStation, and only on substantial drift (> 5.0s).
+            // Only hard-set UT when in SpaceCenter or TrackingStation, and only on substantial drift (> 1.0s).
             if (HighLogic.LoadedScene != GameScenes.FLIGHT)
             {
                 if (TimeWarp.fetch != null && TimeWarp.CurrentRateIndex == 0 && Time.unscaledTime - _lastUtCorrectionTime > 2.0f)
@@ -75,11 +79,15 @@ namespace KSPCoop.Client
                     }
                 }
             }
-            else if (TimeWarp.fetch != null && TimeWarp.CurrentRateIndex == 0 && Time.unscaledTime - _lastFlightDriftWarnUnscaledTime > 30f)
+            else if ((IsHostFunc == null || !IsHostFunc())
+                && TimeWarp.fetch != null
+                && TimeWarp.CurrentRateIndex == 0
+                && FlightDriver.Pause
+                && Time.unscaledTime - _lastFlightDriftWarnUnscaledTime > 30f)
             {
-                // U1 Flight UT Drift Warning (e.g., after local ESC pause)
+                // U1 Flight UT Drift Warning (only when actually paused in Flight, never during normal yellow-clock launches)
                 double flightDrift = Math.Abs(_serverUtc - Planetarium.GetUniversalTime());
-                if (flightDrift > 5.0)
+                if (flightDrift > 15.0)
                 {
                     _lastFlightDriftWarnUnscaledTime = Time.unscaledTime;
                     ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_TIME_DRIFT", flightDrift), 4f, ScreenMessageStyle.UPPER_CENTER);

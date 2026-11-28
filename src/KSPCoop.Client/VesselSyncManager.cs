@@ -52,7 +52,12 @@ namespace KSPCoop.Client
 
             public Vector3d GetWorldPos() => Body != null ? (Body.position + Body.bodyTransform.rotation * BodyRelPos) : BodyRelPos;
             public Quaternion GetWorldRot() => Body != null ? (Body.bodyTransform.rotation * BodyRelRot) : BodyRelRot;
-            public Vector3d GetWorldVel() => Body != null ? (Body.bodyTransform.rotation * BodyRelVel) : BodyRelVel;
+            public Vector3d GetWorldSrfVel() => Body != null ? (Body.bodyTransform.rotation * BodyRelVel) : BodyRelVel;
+            public Vector3d GetWorldObtVel(Vector3d worldPos)
+            {
+                Vector3d srfVel = GetWorldSrfVel();
+                return Body != null ? (srfVel + Body.getRFrmVel(worldPos)) : srfVel;
+            }
         }
 
         private readonly Dictionary<string, InterpolationTarget> _interpCache =
@@ -573,7 +578,12 @@ namespace KSPCoop.Client
             }
             if (v == null) return;
 
-            // 2. Keep vessel coordinates and situation consistent across all scenes
+            // 2. Keep vessel coordinates, name, and situation consistent across all scenes
+            if (!string.IsNullOrEmpty(pkt.VesselName))
+            {
+                v.vesselName = pkt.VesselName;
+                if (v.protoVessel != null) v.protoVessel.vesselName = pkt.VesselName;
+            }
             if (IsFinite(pkt.Latitude)) v.latitude = pkt.Latitude;
             if (IsFinite(pkt.Longitude)) v.longitude = pkt.Longitude;
             if (IsFinite(pkt.Altitude)) v.altitude = pkt.Altitude;
@@ -784,9 +794,10 @@ namespace KSPCoop.Client
             // Snap immediately on very first telemetry packet if co-piloting so initial orientation & pos match
             if (firstPacket && isCoPilot && HighLogic.LoadedScene == GameScenes.FLIGHT && v.loaded)
             {
-                v.SetPosition(newTarget.GetWorldPos());
+                Vector3d snapPos = newTarget.GetWorldPos();
+                v.SetPosition(snapPos);
                 v.SetRotation(newTarget.GetWorldRot(), false);
-                v.SetWorldVelocity(newTarget.GetWorldVel());
+                v.SetWorldVelocity(newTarget.GetWorldObtVel(snapPos));
             }
         }
 
@@ -933,15 +944,19 @@ namespace KSPCoop.Client
                 Vessel v = FlightGlobals.Vessels.Find(x => x.id == guid);
                 if (v == null || v.state == Vessel.State.DEAD) continue;
 
-                // E2 Distance Guard: Load 3D mesh & plumes up to 25km, unpack PhysX ONLY inside KSP's safe 1.8km physics bubble!
+                // E2 Distance Guard: Load 3D mesh & plumes up to 5km (only after ActiveVessel leaves PRELAUNCH), unpack PhysX ONLY inside 1.5km!
                 Vessel active = FlightGlobals.ActiveVessel;
                 double distMeters = 0.0;
                 if (!isActive)
                 {
-                    if (active == null) continue;
+                    if (active == null || active.situation == Vessel.Situations.PRELAUNCH)
+                    {
+                        if (!v.packed) { try { v.GoOnRails(); } catch { } }
+                        continue;
+                    }
                     bool sameBody = t.Body != null && v.mainBody == active.mainBody && t.Body == active.mainBody;
                     distMeters = sameBody ? (t.GetWorldPos() - active.GetWorldPos3D()).magnitude : double.MaxValue;
-                    if (!sameBody || distMeters > 28000.0)
+                    if (!sameBody || distMeters > 5500.0)
                     {
                         if (!v.packed)
                         {
@@ -961,8 +976,10 @@ namespace KSPCoop.Client
                     if (v.loaded && !v.packed)
                     {
                         v.IgnoreGForces(10);
+                        Vector3d freezePos = t.GetWorldPos();
+                        Vector3d frameVel = t.Body != null ? t.Body.getRFrmVel(freezePos) : Vector3d.zero;
                         bool airborne = t.Situation == "FLYING" || t.Situation == "SUB_ORBITAL" || t.Situation == "ORBITING" || t.Situation == "ESCAPING";
-                        v.SetWorldVelocity(airborne ? (t.GetWorldVel() * 0.5) : Vector3d.zero);
+                        v.SetWorldVelocity(airborne ? (t.GetWorldSrfVel() * 0.5 + frameVel) : frameVel);
                         if (v.parts != null)
                         {
                             for (int i = 0; i < v.parts.Count; i++)
@@ -978,8 +995,8 @@ namespace KSPCoop.Client
                     continue;
                 }
 
-                // Ensure remote vessel within 25km visual range is loaded and visible
-                if (!v.loaded && (isActive || distMeters <= 25000.0))
+                // Ensure remote vessel within 5km visual range is loaded and visible
+                if (!v.loaded && (isActive || distMeters <= 5000.0))
                 {
                     try
                     {
@@ -989,7 +1006,7 @@ namespace KSPCoop.Client
                 }
                 if (!v.loaded) continue;
 
-                bool inPhysicsBubble = isActive || distMeters <= 1800.0;
+                bool inPhysicsBubble = isActive || distMeters <= 1500.0;
                 if (inPhysicsBubble && v.packed)
                 {
                     v.GoOffRails();
@@ -1001,18 +1018,17 @@ namespace KSPCoop.Client
                         }
                     }
                 }
-                else if (!inPhysicsBubble && !v.packed && distMeters > 2000.0)
+                else if (!inPhysicsBubble && !v.packed && distMeters > 1800.0)
                 {
                     try { v.GoOnRails(); } catch { }
                 }
 
-                // If remote craft is flying/in orbit or moving, unfreeze from surface clamps!
+                // If remote craft is flying/in orbit or moving, unfreeze from surface clamps ONLY when unpacked!
                 bool remoteIsFlying = t.Situation == "FLYING" || t.Situation == "SUB_ORBITAL" || t.Situation == "ORBITING" || t.Situation == "ESCAPING";
                 if (remoteIsFlying && (v.situation == Vessel.Situations.PRELAUNCH || v.situation == Vessel.Situations.LANDED))
                 {
                     v.situation = Vessel.Situations.FLYING;
-                    // Release any launch clamps locally
-                    if (v.parts != null)
+                    if (!v.packed && v.parts != null)
                     {
                         for (int i = v.parts.Count - 1; i >= 0; i--)
                         {
@@ -1029,9 +1045,9 @@ namespace KSPCoop.Client
                 t.BodyRelPos += t.BodyRelVel * Time.fixedDeltaTime;
                 Vector3d targetWorldPos = t.GetWorldPos();
                 Quaternion targetWorldRot = t.GetWorldRot();
-                Vector3d targetWorldVel = t.GetWorldVel();
+                Vector3d targetWorldVel = t.GetWorldObtVel(targetWorldPos);
 
-                // Between 2km and 25km: keep packed (on rails) so 3D mesh & engine plumes render smoothly with ZERO PhysX Kraken!
+                // Between 1.5km and 5km: keep packed (on rails) so 3D mesh & engine plumes render smoothly with ZERO PhysX Kraken!
                 if (!isActive && !inPhysicsBubble)
                 {
                     v.SetPosition(targetWorldPos);
@@ -1331,6 +1347,8 @@ namespace KSPCoop.Client
                 clearMi?.Invoke(st, null);
                 MethodInfo buildMi = typeof(KSP.UI.Screens.SpaceTracking).GetMethod("buildVesselsList", bf);
                 buildMi?.Invoke(st, null);
+                MethodInfo constructMi = typeof(KSP.UI.Screens.SpaceTracking).GetMethod("ConstructUIList", bf);
+                constructMi?.Invoke(st, null);
             }
             catch { }
         }
@@ -1519,26 +1537,26 @@ namespace KSPCoop.Client
             if (v == null || v.vesselRanges == null) return;
             try
             {
-                // Load 3D mesh & exhaust plumes up to 25km while keeping PhysX unpacked ONLY inside KSP's safe 1.8km bubble!
-                v.vesselRanges.flying.load = 25000f;
-                v.vesselRanges.flying.unload = 28000f;
-                v.vesselRanges.flying.pack = 2000f;
-                v.vesselRanges.flying.unpack = 1800f;
+                // Load 3D mesh & exhaust plumes up to 5km while keeping PhysX unpacked ONLY inside KSP's safe 1.5km bubble!
+                v.vesselRanges.flying.load = 5000f;
+                v.vesselRanges.flying.unload = 5500f;
+                v.vesselRanges.flying.pack = 1800f;
+                v.vesselRanges.flying.unpack = 1500f;
 
-                v.vesselRanges.subOrbital.load = 25000f;
-                v.vesselRanges.subOrbital.unload = 28000f;
-                v.vesselRanges.subOrbital.pack = 2000f;
-                v.vesselRanges.subOrbital.unpack = 1800f;
+                v.vesselRanges.subOrbital.load = 5000f;
+                v.vesselRanges.subOrbital.unload = 5500f;
+                v.vesselRanges.subOrbital.pack = 1800f;
+                v.vesselRanges.subOrbital.unpack = 1500f;
 
-                v.vesselRanges.orbit.load = 25000f;
-                v.vesselRanges.orbit.unload = 28000f;
-                v.vesselRanges.orbit.pack = 2000f;
-                v.vesselRanges.orbit.unpack = 1800f;
+                v.vesselRanges.orbit.load = 5000f;
+                v.vesselRanges.orbit.unload = 5500f;
+                v.vesselRanges.orbit.pack = 1800f;
+                v.vesselRanges.orbit.unpack = 1500f;
 
-                v.vesselRanges.landed.load = 25000f;
-                v.vesselRanges.landed.unload = 28000f;
-                v.vesselRanges.landed.pack = 2000f;
-                v.vesselRanges.landed.unpack = 1800f;
+                v.vesselRanges.landed.load = 5000f;
+                v.vesselRanges.landed.unload = 5500f;
+                v.vesselRanges.landed.pack = 1800f;
+                v.vesselRanges.landed.unpack = 1500f;
             }
             catch { }
         }
