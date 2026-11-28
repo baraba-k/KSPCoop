@@ -680,7 +680,7 @@ namespace KSPCoop.Client
 
             // 3. Orbit math for Tracking Station & Map View (throttled when coasting to prevent trajectory flickering!)
             bool isFlightOrOrbit = sit == Vessel.Situations.FLYING || sit == Vessel.Situations.SUB_ORBITAL || sit == Vessel.Situations.ORBITING || sit == Vessel.Situations.ESCAPING;
-            if (isFlightOrOrbit && v.orbit != null && IsValidOrbit(pkt.SemiMajorAxis, pkt.Eccentricity, pkt.Inclination, pkt.LongitudeOfAscendingNode, pkt.ArgumentOfPeriapsis, pkt.MeanAnomalyAtEpoch, pkt.Epoch))
+            if (isFlightOrOrbit && v.orbit != null && pkt.SemiMajorAxis > 100.0 && IsValidOrbit(pkt.SemiMajorAxis, pkt.Eccentricity, pkt.Inclination, pkt.LongitudeOfAscendingNode, pkt.ArgumentOfPeriapsis, pkt.MeanAnomalyAtEpoch, pkt.Epoch))
             {
                 float nowOrb = Time.unscaledTime;
                 bool shouldUpdateOrbit = !_lastOrbitSync.TryGetValue(pkt.VesselId, out var prevOrb)
@@ -1108,10 +1108,11 @@ namespace KSPCoop.Client
                     }
                     else
                     {
-                        Vector3d velCorr = posError * 2.0;
-                        if (velCorr.magnitude > 25.0)
-                            velCorr = velCorr.normalized * 25.0;
-                        v.SetWorldVelocity(targetWorldVel + velCorr);
+                        if (posError.sqrMagnitude > 2.25) // > 1.5m: gentle position nudge without velocity feedback loop
+                        {
+                            v.SetPosition(Vector3d.Lerp(curPos, targetWorldPos, 0.25));
+                        }
+                        v.SetWorldVelocity(targetWorldVel);
                         Quaternion tgtRot = Quaternion.Slerp(v.transform.rotation, targetWorldRot, 0.35f);
                         v.SetRotation(tgtRot, false);
                     }
@@ -1260,8 +1261,11 @@ namespace KSPCoop.Client
                     bool partCountChanged = existing.loaded && existing.parts != null && proto.protoPartSnapshots != null
                         && proto.protoPartSnapshots.Count != existing.parts.Count;
 
-                    proto.vesselRef = existing;
-                    existing.protoVessel = proto;
+                    if (HighLogic.LoadedScene != GameScenes.TRACKSTATION)
+                    {
+                        proto.vesselRef = existing;
+                        existing.protoVessel = proto;
+                    }
                     if (existing.DiscoveryInfo != null)
                     {
                         existing.DiscoveryInfo.SetLevel(DiscoveryLevels.Owned);
@@ -1294,6 +1298,26 @@ namespace KSPCoop.Client
                         dNode.AddValue("state", (int)DiscoveryLevels.Owned);
                         dNode.AddValue("lastState", (int)DiscoveryLevels.Owned);
                         proto.discoveryInfo = dNode;
+                    }
+
+                    // If we already have fresher live telemetry (e.g. friend already launched), apply it BEFORE proto.Load
+                    // so KSP never spawns a flying friend at their old LaunchPad coordinates!
+                    if (_interpCache.TryGetValue(protoPkt.VesselId, out var freshTarget) && freshTarget.Body != null)
+                    {
+                        Vector3d freshWorld = freshTarget.GetWorldPos();
+                        freshTarget.Body.GetLatLonAlt(freshWorld, out double fLat, out double fLon, out double fAlt);
+                        if (IsFinite(fLat) && IsFinite(fLon) && IsFinite(fAlt))
+                        {
+                            proto.latitude = fLat;
+                            proto.longitude = fLon;
+                            proto.altitude = fAlt;
+                        }
+                        if (Enum.TryParse(freshTarget.Situation, out Vessel.Situations freshSit))
+                        {
+                            proto.situation = freshSit;
+                            proto.landed = (freshSit == Vessel.Situations.LANDED || freshSit == Vessel.Situations.PRELAUNCH);
+                            proto.splashed = (freshSit == Vessel.Situations.SPLASHED);
+                        }
                     }
 
                     HighLogic.CurrentGame.flightState.protoVessels.Add(proto);
@@ -1542,26 +1566,26 @@ namespace KSPCoop.Client
             if (v == null || v.vesselRanges == null) return;
             try
             {
-                // Load 3D mesh & exhaust plumes up to 5km while keeping PhysX unpacked ONLY inside KSP's safe 1.5km bubble!
-                v.vesselRanges.flying.load = 5000f;
-                v.vesselRanges.flying.unload = 5500f;
-                v.vesselRanges.flying.pack = 1800f;
-                v.vesselRanges.flying.unpack = 1500f;
+                // Keep KSP's native safe physics bubble so distant vessels stay on rails without spawn crashes
+                v.vesselRanges.flying.load = 2250f;
+                v.vesselRanges.flying.unload = 2500f;
+                v.vesselRanges.flying.pack = 350f;
+                v.vesselRanges.flying.unpack = 200f;
 
-                v.vesselRanges.subOrbital.load = 5000f;
-                v.vesselRanges.subOrbital.unload = 5500f;
-                v.vesselRanges.subOrbital.pack = 1800f;
-                v.vesselRanges.subOrbital.unpack = 1500f;
+                v.vesselRanges.subOrbital.load = 2250f;
+                v.vesselRanges.subOrbital.unload = 2500f;
+                v.vesselRanges.subOrbital.pack = 350f;
+                v.vesselRanges.subOrbital.unpack = 200f;
 
-                v.vesselRanges.orbit.load = 5000f;
-                v.vesselRanges.orbit.unload = 5500f;
-                v.vesselRanges.orbit.pack = 1800f;
-                v.vesselRanges.orbit.unpack = 1500f;
+                v.vesselRanges.orbit.load = 2250f;
+                v.vesselRanges.orbit.unload = 2500f;
+                v.vesselRanges.orbit.pack = 350f;
+                v.vesselRanges.orbit.unpack = 200f;
 
-                v.vesselRanges.landed.load = 5000f;
-                v.vesselRanges.landed.unload = 5500f;
-                v.vesselRanges.landed.pack = 1800f;
-                v.vesselRanges.landed.unpack = 1500f;
+                v.vesselRanges.landed.load = 2250f;
+                v.vesselRanges.landed.unload = 2500f;
+                v.vesselRanges.landed.pack = 350f;
+                v.vesselRanges.landed.unpack = 200f;
             }
             catch { }
         }
@@ -1604,6 +1628,9 @@ namespace KSPCoop.Client
 
         private void OnFlightReady()
         {
+            // onFlightReady fires before onLevelWasLoadedGUIReady; clear transition flag immediately
+            // so Revert to Launch / new launch ALWAYS broadcasts the active vessel proto & pad occupancy!
+            _isSceneTransitioning = false;
             if (FlightGlobals.ActiveVessel != null)
             {
                 TuneVesselRanges(FlightGlobals.ActiveVessel);

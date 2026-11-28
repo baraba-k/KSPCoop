@@ -1204,8 +1204,19 @@ namespace KSPCoop.Client
             if (newJoinPass != _joinPassword) { _joinPassword = newJoinPass; SaveSettings(); }
 
             GUILayout.Space(8);
+            bool canJoin = !IsGameLoading;
+            if (!canJoin)
+            {
+                GUILayout.Label($"<color=yellow>{CoopL10n.Tr("GAME_LOADING_WAIT")}</color>");
+            }
+            GUI.enabled = canJoin;
             if (GUILayout.Button(CoopL10n.Tr("BTN_CONNECT"), GUILayout.Height(32)))
             {
+                if (IsGameLoading)
+                {
+                    _statusMessage = CoopL10n.Tr("GAME_LOADING_WAIT");
+                    return;
+                }
                 _joinPort = (_joinPort ?? "").Trim();
                 _joinIp = (_joinIp ?? "").Trim();
                 if (string.IsNullOrEmpty(_playerName)) _playerName = "Pilot";
@@ -1228,6 +1239,7 @@ namespace KSPCoop.Client
                     _statusMessage = "Invalid port (1-65535)";
                 }
             }
+            GUI.enabled = true;
         }
 
         private void DrawCareerTab()
