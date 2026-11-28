@@ -1437,7 +1437,7 @@ namespace KSPCoop.Client
 
             bool forceNow = _pendingBoardForceNow;
             _pendingBoardForceNow = false;
-            if (vesselIdx >= 0 && (forceNow || (HighLogic.LoadedScene == GameScenes.FLIGHT && v != null)))
+            if (vesselIdx >= 0 && (forceNow || !hasLivePilot || (HighLogic.LoadedScene == GameScenes.FLIGHT && v != null)))
             {
                 _pendingBoardVesselId = string.Empty;
                 ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_LOADING_CREW_VESSEL"), 4f, ScreenMessageStyle.UPPER_CENTER);

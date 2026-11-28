@@ -170,6 +170,24 @@ namespace KSPCoop.Client
             if (scene != GameScenes.FLIGHT)
             {
                 _coPilotVesselId = string.Empty;
+                // Sanitize protoVessels on non-Flight scenes so stale dead VesselRefs never crash FlightDriver
+                if (HighLogic.CurrentGame?.flightState?.protoVessels != null)
+                {
+                    var pList = HighLogic.CurrentGame.flightState.protoVessels;
+                    for (int i = pList.Count - 1; i >= 0; i--)
+                    {
+                        var pv = pList[i];
+                        if (pv == null)
+                        {
+                            pList.RemoveAt(i);
+                            continue;
+                        }
+                        if (pv.vesselRef != null && pv.vesselRef.state == Vessel.State.DEAD)
+                        {
+                            pv.vesselRef = null;
+                        }
+                    }
+                }
             }
         }
 
@@ -694,26 +712,49 @@ namespace KSPCoop.Client
                     {
                         if (p.Modules[m] is ModuleEngines me)
                         {
-                            if (pkt.MainThrottle > 0.01f && (me.EngineIgnited || stageActive))
+                            if (isCoPilot)
                             {
-                                if (!me.EngineIgnited) me.Activate();
-                                me.currentThrottle = pkt.MainThrottle;
+                                // Never let local Co-Pilot engines apply phantom thrust or burn local fuel
+                                me.thrustPercentage = 0f;
+                                if (pkt.MainThrottle <= 0.01f && me.EngineIgnited)
+                                    me.currentThrottle = 0f;
+                                else if (pkt.MainThrottle > 0.01f && me.EngineIgnited)
+                                    me.currentThrottle = pkt.MainThrottle;
                             }
-                            else if (me.EngineIgnited)
+                            else
                             {
-                                me.currentThrottle = 0f;
+                                if (pkt.MainThrottle > 0.01f && (me.EngineIgnited || stageActive))
+                                {
+                                    if (!me.EngineIgnited) me.Activate();
+                                    me.currentThrottle = pkt.MainThrottle;
+                                }
+                                else if (me.EngineIgnited)
+                                {
+                                    me.currentThrottle = 0f;
+                                }
                             }
                         }
                         else if (p.Modules[m] is ModuleEnginesFX mefx)
                         {
-                            if (pkt.MainThrottle > 0.01f && (mefx.EngineIgnited || stageActive))
+                            if (isCoPilot)
                             {
-                                if (!mefx.EngineIgnited) mefx.Activate();
-                                mefx.currentThrottle = pkt.MainThrottle;
+                                mefx.thrustPercentage = 0f;
+                                if (pkt.MainThrottle <= 0.01f && mefx.EngineIgnited)
+                                    mefx.currentThrottle = 0f;
+                                else if (pkt.MainThrottle > 0.01f && mefx.EngineIgnited)
+                                    mefx.currentThrottle = pkt.MainThrottle;
                             }
-                            else if (mefx.EngineIgnited)
+                            else
                             {
-                                mefx.currentThrottle = 0f;
+                                if (pkt.MainThrottle > 0.01f && (mefx.EngineIgnited || stageActive))
+                                {
+                                    if (!mefx.EngineIgnited) mefx.Activate();
+                                    mefx.currentThrottle = pkt.MainThrottle;
+                                }
+                                else if (mefx.EngineIgnited)
+                                {
+                                    mefx.currentThrottle = 0f;
+                                }
                             }
                         }
                     }
@@ -726,10 +767,15 @@ namespace KSPCoop.Client
                 v.DiscoveryInfo.SetLevel(DiscoveryLevels.Owned);
                 v.DiscoveryInfo.HaveKnowledgeAbout(DiscoveryLevels.Owned);
             }
+            bool isFlightOrOrbit = sit == Vessel.Situations.FLYING || sit == Vessel.Situations.SUB_ORBITAL || sit == Vessel.Situations.ORBITING || sit == Vessel.Situations.ESCAPING;
             bool addedRenderer = EnsureOrbitRenderer(v);
+            if (isFlightOrOrbit && v.orbitDriver?.Renderer != null && v.orbitDriver.Renderer.drawMode == OrbitRendererBase.DrawMode.OFF)
+            {
+                v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.REDRAW_AND_RECALCULATE;
+            }
             if ((addedRenderer || situationChanged) && HighLogic.LoadedScene == GameScenes.TRACKSTATION)
             {
-                RefreshTrackingStationList(v);
+                RefreshTrackingStationList();
             }
 
             if (v.orbitDriver != null && v.orbitDriver.referenceBody != body)
@@ -738,7 +784,6 @@ namespace KSPCoop.Client
             }
 
             // 3. Orbit math for Tracking Station & Map View (throttled when coasting to prevent trajectory flickering!)
-            bool isFlightOrOrbit = sit == Vessel.Situations.FLYING || sit == Vessel.Situations.SUB_ORBITAL || sit == Vessel.Situations.ORBITING || sit == Vessel.Situations.ESCAPING;
             if (isFlightOrOrbit && v.orbit != null && pkt.SemiMajorAxis > 100.0 && IsValidOrbit(pkt.SemiMajorAxis, pkt.Eccentricity, pkt.Inclination, pkt.LongitudeOfAscendingNode, pkt.ArgumentOfPeriapsis, pkt.MeanAnomalyAtEpoch, pkt.Epoch))
             {
                 float nowOrb = Time.unscaledTime;
@@ -923,15 +968,15 @@ namespace KSPCoop.Client
                     for (int r = 0; r < p.Resources.Count; r++)
                     {
                         PartResource res = p.Resources[r];
-                        if (res == null || res.maxAmount <= 0) continue;
+                        if (res == null || res.maxAmount <= 0 || res.amount <= 0.0001) continue;
                         if (res.info.name == "LiquidFuel" && pkt.LiquidFuelRatio >= 0)
-                            res.amount = res.maxAmount * pkt.LiquidFuelRatio;
+                            res.amount = Math.Min(res.amount, res.maxAmount * pkt.LiquidFuelRatio);
                         else if (res.info.name == "Oxidizer" && pkt.OxidizerRatio >= 0)
-                            res.amount = res.maxAmount * pkt.OxidizerRatio;
+                            res.amount = Math.Min(res.amount, res.maxAmount * pkt.OxidizerRatio);
                         else if (res.info.name == "ElectricCharge" && pkt.ElectricChargeRatio >= 0)
                             res.amount = res.maxAmount * pkt.ElectricChargeRatio;
                         else if (res.info.name == "MonoPropellant" && pkt.MonoPropellantRatio >= 0)
-                            res.amount = res.maxAmount * pkt.MonoPropellantRatio;
+                            res.amount = Math.Min(res.amount, res.maxAmount * pkt.MonoPropellantRatio);
                     }
                 }
             }
@@ -946,15 +991,15 @@ namespace KSPCoop.Client
                     for (int r = 0; r < pps.resources.Count; r++)
                     {
                         var pres = pps.resources[r];
-                        if (pres == null || pres.maxAmount <= 0) continue;
+                        if (pres == null || pres.maxAmount <= 0 || pres.amount <= 0.0001) continue;
                         if (pres.resourceName == "LiquidFuel" && pkt.LiquidFuelRatio >= 0)
-                            pres.amount = pres.maxAmount * pkt.LiquidFuelRatio;
+                            pres.amount = Math.Min(pres.amount, pres.maxAmount * pkt.LiquidFuelRatio);
                         else if (pres.resourceName == "Oxidizer" && pkt.OxidizerRatio >= 0)
-                            pres.amount = pres.maxAmount * pkt.OxidizerRatio;
+                            pres.amount = Math.Min(pres.amount, pres.maxAmount * pkt.OxidizerRatio);
                         else if (pres.resourceName == "ElectricCharge" && pkt.ElectricChargeRatio >= 0)
                             pres.amount = pres.maxAmount * pkt.ElectricChargeRatio;
                         else if (pres.resourceName == "MonoPropellant" && pkt.MonoPropellantRatio >= 0)
-                            pres.amount = pres.maxAmount * pkt.MonoPropellantRatio;
+                            pres.amount = Math.Min(pres.amount, pres.maxAmount * pkt.MonoPropellantRatio);
                     }
                 }
             }
@@ -1201,24 +1246,22 @@ namespace KSPCoop.Client
                     Vector3d curPos = v.GetWorldPos3D();
                     Vector3d posError = targetWorldPos - curPos;
 
-                    if (posError.sqrMagnitude > 625.0)
+                    if (posError.sqrMagnitude > 250000.0)
                     {
                         try { v.GoOnRails(); } catch { }
                         v.SetPosition(targetWorldPos);
                         v.SetRotation(targetWorldRot, false);
                         v.SetWorldVelocity(targetWorldVel);
-                        if (posError.sqrMagnitude > 250000.0)
-                        {
-                            try { FloatingOrigin.SetOffset(targetWorldPos); } catch { }
-                        }
+                        try { FloatingOrigin.SetOffset(targetWorldPos); } catch { }
                         try { v.GoOffRails(); } catch { }
                     }
                     else
                     {
                         v.SetRotation(Quaternion.Slerp(v.transform.rotation, targetWorldRot, 0.35f), false);
+                        double maxCorr = posError.sqrMagnitude > 2500.0 ? 100.0 : 25.0;
                         Vector3d corr = posError * 1.5;
-                        if (corr.sqrMagnitude > 400.0)
-                            corr = corr.normalized * 20.0;
+                        if (corr.sqrMagnitude > maxCorr * maxCorr)
+                            corr = corr.normalized * maxCorr;
                         v.SetWorldVelocity(targetWorldVel + corr);
                     }
 
@@ -1390,14 +1433,29 @@ namespace KSPCoop.Client
                         }
                         if (Enum.TryParse(freshTarget.Situation, out Vessel.Situations freshSit))
                         {
-                            proto.situation = freshSit;
-                            proto.landed = (freshSit == Vessel.Situations.LANDED || freshSit == Vessel.Situations.PRELAUNCH);
-                            proto.splashed = (freshSit == Vessel.Situations.SPLASHED);
+                            // Only transition proto.situation to FLYING/ORBITING if orbitSnapShot is valid (otherwise FlightDriver hangs on NaN orbit)
+                            bool hasValidOrb = existing.orbit != null && IsValidOrbit(existing.orbit.semiMajorAxis, existing.orbit.eccentricity, existing.orbit.inclination, existing.orbit.LAN, existing.orbit.argumentOfPeriapsis, existing.orbit.meanAnomalyAtEpoch, existing.orbit.epoch);
+                            if (hasValidOrb)
+                            {
+                                proto.orbitSnapShot = new OrbitSnapshot(existing.orbit);
+                                proto.situation = freshSit;
+                                proto.landed = (freshSit == Vessel.Situations.LANDED || freshSit == Vessel.Situations.PRELAUNCH);
+                                proto.splashed = (freshSit == Vessel.Situations.SPLASHED);
+                            }
+                            else if (freshSit == Vessel.Situations.LANDED || freshSit == Vessel.Situations.PRELAUNCH || freshSit == Vessel.Situations.SPLASHED)
+                            {
+                                proto.situation = freshSit;
+                                proto.landed = (freshSit == Vessel.Situations.LANDED || freshSit == Vessel.Situations.PRELAUNCH);
+                                proto.splashed = (freshSit == Vessel.Situations.SPLASHED);
+                            }
                         }
                     }
 
-                    proto.vesselRef = existing;
-                    existing.protoVessel = proto;
+                    if (HighLogic.LoadedScene != GameScenes.TRACKSTATION)
+                    {
+                        proto.vesselRef = existing;
+                        existing.protoVessel = proto;
+                    }
                     if (HighLogic.CurrentGame?.flightState?.protoVessels != null)
                     {
                         var pList = HighLogic.CurrentGame.flightState.protoVessels;
@@ -1414,11 +1472,12 @@ namespace KSPCoop.Client
                     EnsureOrbitRenderer(existing);
                     if (HighLogic.LoadedScene == GameScenes.TRACKSTATION)
                     {
-                        RefreshTrackingStationList(existing);
+                        RefreshTrackingStationList();
                     }
                     if (HighLogic.LoadedScene == GameScenes.FLIGHT && partCountChanged && FlightGlobals.ActiveVessel != null
+                        && existing != FlightGlobals.ActiveVessel
                         && existing.mainBody == FlightGlobals.ActiveVessel.mainBody
-                        && (existing == FlightGlobals.ActiveVessel || (existing.GetWorldPos3D() - FlightGlobals.ActiveVessel.GetWorldPos3D()).sqrMagnitude <= 5000.0 * 5000.0))
+                        && (existing.GetWorldPos3D() - FlightGlobals.ActiveVessel.GetWorldPos3D()).sqrMagnitude <= 5000.0 * 5000.0)
                     {
                         _lastAppliedEngineState.Remove(protoPkt.VesselId);
                         try
@@ -1832,6 +1891,15 @@ namespace KSPCoop.Client
                         }
                         catch { }
                     }
+                    try
+                    {
+                        if (FlightCamera.fetch != null)
+                        {
+                            FlightCamera.fetch.SetTargetVessel(FlightGlobals.ActiveVessel);
+                            FlightCamera.fetch.EnableCamera();
+                        }
+                    }
+                    catch { }
                 }
                 else if (!IsActingAsCoPilotOn(vid))
                 {
