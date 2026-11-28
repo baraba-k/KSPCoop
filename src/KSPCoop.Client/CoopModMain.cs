@@ -36,6 +36,7 @@ namespace KSPCoop.Client
         private string _pendingBoardVesselId = string.Empty;
         private CoPilotRole _pendingBoardRole = CoPilotRole.Observer;
         private bool _pendingBoardForceNow = false;
+        private float _pendingBoardSince = 0f;
         private string _intendedBoardVesselId = string.Empty;
         private CoPilotRole _intendedBoardRole = CoPilotRole.Observer;
 
@@ -215,6 +216,10 @@ namespace KSPCoop.Client
             CoPilotInput.IsVesselAuthority = vid => VesselSync == null || !VesselSync.IsActingAsCoPilotOn(vid);
             VesselSync.OnCoPilotVesselLost = (vid, isDestroyed) =>
             {
+                VesselSync.SetCoPilotTarget(string.Empty);
+                _lastFlightCoPilotVesselId = string.Empty;
+                _pendingBoardVesselId = string.Empty;
+                _pendingBoardForceNow = false;
                 CoPilotInput.LeaveCurrentVessel();
                 if (isDestroyed)
                 {
@@ -570,6 +575,16 @@ namespace KSPCoop.Client
 
             // Pending co-pilot board: stay on the current ship until the remote pose is fresh.
             // This prevents loading a stale ProtoVessel on the ground.
+            if (!string.IsNullOrEmpty(_pendingBoardVesselId)
+                && HighLogic.LoadedScene == GameScenes.FLIGHT
+                && VesselSync != null
+                && Time.unscaledTime - _pendingBoardSince > 5.0f
+                && !VesselSync.HasFreshInterpolationTarget(_pendingBoardVesselId, 2.0f))
+            {
+                _pendingBoardVesselId = string.Empty;
+                _pendingBoardForceNow = false;
+                ScreenMessages.PostScreenMessage("[Co-op] Цель недоступна.", 4f, ScreenMessageStyle.UPPER_CENTER);
+            }
             if (!string.IsNullOrEmpty(_pendingBoardVesselId)
                 && HighLogic.LoadedScene == GameScenes.FLIGHT
                 && VesselSync != null
@@ -1501,12 +1516,15 @@ namespace KSPCoop.Client
                 {
                     VesselSync.RequestAuthority(oldVid, false);
                 }
-                VesselSync.PrepareProtoVesselsForSceneSwitch();
-                vesselIdx = -1;
-                if (HighLogic.CurrentGame.flightState?.protoVessels != null)
-                {
-                    vesselIdx = HighLogic.CurrentGame.flightState.protoVessels.FindIndex(pv => pv != null && pv.vesselID == guid);
-                }
+            }
+
+            // Always recompute the index after SanitizeProtoVesselsForSwitch, not only
+            // in FLIGHT. In Tracking Station the old index could point at another craft.
+            VesselSync.PrepareProtoVesselsForSceneSwitch();
+            vesselIdx = -1;
+            if (HighLogic.CurrentGame.flightState?.protoVessels != null)
+            {
+                vesselIdx = HighLogic.CurrentGame.flightState.protoVessels.FindIndex(pv => pv != null && pv.vesselID == guid);
             }
 
             bool forceNow = _pendingBoardForceNow;
@@ -1520,6 +1538,7 @@ namespace KSPCoop.Client
             if (canLoadNow)
             {
                 _pendingBoardVesselId = string.Empty;
+                _pendingBoardSince = 0f;
                 ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_LOADING_CREW_VESSEL"), 4f, ScreenMessageStyle.UPPER_CENTER);
                 FlightDriver.StartAndFocusVessel(HighLogic.CurrentGame, vesselIdx);
             }
@@ -1527,6 +1546,7 @@ namespace KSPCoop.Client
             {
                 _pendingBoardVesselId = vesselId;
                 _pendingBoardRole = role;
+                _pendingBoardSince = Time.unscaledTime;
                 VesselSync.RequestFreshProto(vesselId);
                 ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_VESSEL_SYNCING"), 4f, ScreenMessageStyle.UPPER_CENTER);
             }
@@ -1574,9 +1594,16 @@ namespace KSPCoop.Client
 
             if (!string.IsNullOrEmpty(lastOwnedId) && lastOwnedId != activeNowId)
             {
-                hasMyVessel = true;
-                if (GUILayout.Button(CoopL10n.Tr("BTN_RETURN_MY_VESSEL")))
-                    SwitchToVesselAsCoPilot(lastOwnedId, CoPilotRole.Pilot);
+                if (VesselSync != null && VesselSync.IsLocalVesselUsable(lastOwnedId))
+                {
+                    hasMyVessel = true;
+                    if (GUILayout.Button(CoopL10n.Tr("BTN_RETURN_MY_VESSEL")))
+                        SwitchToVesselAsCoPilot(lastOwnedId, CoPilotRole.Pilot);
+                }
+                else
+                {
+                    VesselSync?.ForgetLocalVessel(lastOwnedId);
+                }
             }
 
             if (FlightGlobals.Vessels != null)

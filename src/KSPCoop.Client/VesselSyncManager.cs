@@ -112,6 +112,34 @@ namespace KSPCoop.Client
         public string LastOwnedVesselId => _lastOwnedVesselId;
         private float _lastScienceCheckTime = 0f;
 
+        public bool IsLocalVesselUsable(string vesselId)
+        {
+            if (string.IsNullOrEmpty(vesselId)) return false;
+            if (IsActingAsCoPilotOn(vesselId) || IsRemoteOwned(vesselId)) return false;
+
+            Vessel v = FlightGlobals.Vessels != null
+                ? FlightGlobals.Vessels.Find(x => x != null && x.id.ToString() == vesselId)
+                : null;
+            if (v != null)
+                return v.state != Vessel.State.DEAD && (v.parts == null || v.parts.Count > 0);
+
+            if (HighLogic.CurrentGame?.flightState?.protoVessels != null && Guid.TryParse(vesselId, out Guid g))
+            {
+                return HighLogic.CurrentGame.flightState.protoVessels.Exists(p => p != null && p.vesselID == g);
+            }
+            return false;
+        }
+
+        public void ForgetLocalVessel(string vesselId)
+        {
+            if (string.IsNullOrEmpty(vesselId)) return;
+            if (_lastOwnedVesselId == vesselId) _lastOwnedVesselId = string.Empty;
+            if (_lastLocalReadyVid == vesselId) _lastLocalReadyVid = string.Empty;
+            if (_coPilotVesselId == vesselId) SetCoPilotTarget(string.Empty);
+            _interpCache.Remove(vesselId);
+            _lastVisibleCheck.Remove(vesselId);
+        }
+
         private float _lastDebrisSendUnscaledTime = 0f;
         private float _lastDedupeTime = 0f;
         private readonly Dictionary<string, float> _lastVisibleCheck = new Dictionary<string, float>();
@@ -388,7 +416,8 @@ namespace KSPCoop.Client
                     if (pv == null) continue;
                     pv.vesselRef = null;
                     string pvid = pv.vesselID.ToString();
-                    if (_interpCache.TryGetValue(pvid, out var ft) && ft.Body != null)
+                    if (_interpCache.TryGetValue(pvid, out var ft) && ft.Body != null
+                        && Time.unscaledTime - ft.ReceivedUnscaledTime <= 2.5f)
                     {
                         Vector3d fw = ft.GetWorldPos();
                         ft.Body.GetLatLonAlt(fw, out double lat, out double lon, out double alt);
@@ -574,6 +603,37 @@ namespace KSPCoop.Client
             return vt != VesselType.SpaceObject && vt != VesselType.Unknown;
         }
 
+        // Spent boosters and upper stages are often VesselType.Debris. They must still
+        // be synced while flying so the other player sees the rocket and its plume.
+        private static bool IsFlyingDebris(Vessel v)
+        {
+            if (v == null || v.vesselType != VesselType.Debris) return false;
+            bool flying = v.situation == Vessel.Situations.FLYING
+                || v.situation == Vessel.Situations.SUB_ORBITAL
+                || v.situation == Vessel.Situations.ORBITING
+                || v.situation == Vessel.Situations.ESCAPING;
+            if (!flying) return false;
+            if (v.parts != null)
+            {
+                for (int i = 0; i < v.parts.Count; i++)
+                {
+                    Part p = v.parts[i];
+                    if (p != null && p.FindModuleImplementing<ModuleEngines>() != null)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsFlyingDebrisProto(ProtoVessel pv)
+        {
+            if (pv == null || pv.vesselType != VesselType.Debris) return false;
+            return pv.situation == Vessel.Situations.FLYING
+                || pv.situation == Vessel.Situations.SUB_ORBITAL
+                || pv.situation == Vessel.Situations.ORBITING
+                || pv.situation == Vessel.Situations.ESCAPING;
+        }
+
         public bool IsLaunchSiteOccupied(string siteName, out string occupiedBy)
         {
             occupiedBy = string.Empty;
@@ -713,6 +773,7 @@ namespace KSPCoop.Client
                     && HasAuthority(vid) && !IsActingAsCoPilotOn(vid) && Time.unscaledTime > _dockSuppressUntil
                     && !IsRecentlyRemoved(vid))
                 {
+                    ForgetLocalVessel(vid);
                     SendRemoveById(vid, isDestroyed: active.vesselType != VesselType.EVA);
                 }
                 else if (active.loaded && active.state != Vessel.State.DEAD)
@@ -1348,6 +1409,7 @@ namespace KSPCoop.Client
                     }
                 }
             }
+            int previousStage = v.currentStage;
             v.currentStage = pkt.CurrentStage;
             if (!isCoPilot || IsLocalCoPilotAdjustingThrottle == null || !IsLocalCoPilotAdjustingThrottle())
             {
@@ -1377,7 +1439,7 @@ namespace KSPCoop.Client
             if (isCoPilot)
                 OnActionGroupsApplied?.Invoke(v);
 
-            // Activate engine modules and plumes only when throttle or stage actually changes (H2 performance optimization)
+            // Activate engine modules and plumes when throttle or stage actually changes.
             bool engineDirty = !_lastAppliedEngineState.TryGetValue(pkt.VesselId, out var prevEng)
                 || Math.Abs(prevEng.throttle - pkt.MainThrottle) > 0.01f
                 || prevEng.stage != pkt.CurrentStage;
@@ -1394,66 +1456,50 @@ namespace KSPCoop.Client
                         : (p.inverseStage >= pkt.CurrentStage);
                     for (int m = 0; m < p.Modules.Count; m++)
                     {
-                        if (p.Modules[m] is ModuleEngines me)
+                        // ModuleEnginesFX derives from ModuleEngines, so this one branch covers both.
+                        if (!(p.Modules[m] is ModuleEngines me)) continue;
+
+                        if (isCoPilot)
+                            me.thrustPercentage = 0f;
+
+                        if (stageActive)
                         {
-                            if (isCoPilot)
+                            // Ignite at stage activation even while throttle is still zero.
+                            // Otherwise the remote engine never becomes EngineIgnited and
+                            // its plume can never appear when the pilot throttles up.
+                            if (!me.EngineIgnited)
                             {
-                                // Never let local Co-Pilot engines apply phantom thrust or burn local fuel, but keep active plumes
-                                me.thrustPercentage = 0f;
-                                if (pkt.MainThrottle > 0.01f && (me.EngineIgnited || stageActive))
-                                {
-                                    if (!me.EngineIgnited) me.Activate();
-                                    me.currentThrottle = pkt.MainThrottle;
-                                }
-                                else if (me.EngineIgnited)
-                                {
-                                    me.currentThrottle = 0f;
-                                }
+                                try { me.Activate(); } catch { }
                             }
-                            else
-                            {
-                                if (pkt.MainThrottle > 0.01f && (me.EngineIgnited || stageActive))
-                                {
-                                    if (!me.EngineIgnited) me.Activate();
-                                    me.currentThrottle = pkt.MainThrottle;
-                                }
-                                else if (me.EngineIgnited)
-                                {
-                                    me.currentThrottle = 0f;
-                                }
-                            }
+                            me.currentThrottle = pkt.MainThrottle;
                         }
-                        else if (p.Modules[m] is ModuleEnginesFX mefx)
+                        else if (me.EngineIgnited)
                         {
-                            if (isCoPilot)
-                            {
-                                mefx.thrustPercentage = 0f;
-                                if (pkt.MainThrottle > 0.01f && (mefx.EngineIgnited || stageActive))
-                                {
-                                    if (!mefx.EngineIgnited) mefx.Activate();
-                                    mefx.currentThrottle = pkt.MainThrottle;
-                                }
-                                else if (mefx.EngineIgnited)
-                                {
-                                    mefx.currentThrottle = 0f;
-                                }
-                            }
-                            else
-                            {
-                                if (pkt.MainThrottle > 0.01f && (mefx.EngineIgnited || stageActive))
-                                {
-                                    if (!mefx.EngineIgnited) mefx.Activate();
-                                    mefx.currentThrottle = pkt.MainThrottle;
-                                }
-                                else if (mefx.EngineIgnited)
-                                {
-                                    mefx.currentThrottle = 0f;
-                                }
-                            }
+                            me.currentThrottle = 0f;
                         }
                     }
                 }
-                DriveRemoteEngineEffects(v, pkt.MainThrottle);
+
+                // A remote non-active ship cannot use the global StageManager. Force-activate
+                // the parts between the old and the new stage so boosters separate and the
+                // next engines ignite on this client too.
+                if (!isCoPilot && pkt.CurrentStage < previousStage && v.parts != null)
+                {
+                    for (int i = 0; i < v.parts.Count; i++)
+                    {
+                        Part p = v.parts[i];
+                        if (p == null || p.State != PartStates.IDLE) continue;
+                        if (p.inverseStage < pkt.CurrentStage || p.inverseStage >= previousStage) continue;
+                        bool isUnsafeChute = p.FindModuleImplementing<ModuleParachute>() != null && v.staticPressurekPa < 0.04;
+                        bool isClamp = p.FindModuleImplementing<LaunchClamp>() != null || p.name.Contains("launchClamp");
+                        if (!isUnsafeChute && !isClamp)
+                        {
+                            try { p.force_activate(); } catch { }
+                        }
+                    }
+                }
+
+                DriveRemoteEngineEffects(v, pkt.MainThrottle, pkt.CurrentStage);
             }
 
             // Ensure discovery info and native OrbitRenderer (never manually call MapObject.Create at (0,0,0)!)
@@ -1866,7 +1912,7 @@ namespace KSPCoop.Client
                 // and unpacking it every physics tick because its pack/unpack thresholds sat
                 // exactly at the 2.5 km visual range, which produced the persistentId churn
                 // and the endless crash-through-terrain explosions.
-                if (!isActive && v.vesselType == VesselType.Debris)
+                if (!isActive && v.vesselType == VesselType.Debris && !IsFlyingDebris(v))
                 {
                     TuneVesselRanges(v, false);
                     if (!v.packed) { try { v.GoOnRails(); } catch { } }
@@ -2040,11 +2086,18 @@ namespace KSPCoop.Client
                     continue;
                 }
                 bool inPhysicsBubble = isActive || distMeters <= physicsRange;
+                // Loaded but packed parts are not reliably rendered by KSP. Unpack remote
+                // ships for the whole render range, then keep their parts kinematic.
+                bool needsRenderUnpack = !isActive && v.loaded && v.packed && distMeters <= renderRange;
                 bool freshlyUnpacked = false;
-                if (inPhysicsBubble && v.packed)
+                if ((inPhysicsBubble || needsRenderUnpack) && v.packed)
                 {
-                    v.GoOffRails();
-                    freshlyUnpacked = true;
+                    try
+                    {
+                        v.GoOffRails();
+                        freshlyUnpacked = true;
+                    }
+                    catch { }
                     if (v.parts != null)
                     {
                         for (int pIdx = 0; pIdx < v.parts.Count; pIdx++)
@@ -2143,7 +2196,7 @@ namespace KSPCoop.Client
                     {
                         v.ctrlState.mainThrottle = t.Throttle;
                     }
-                    DriveRemoteEngineEffects(v, t.Throttle);
+                    DriveRemoteEngineEffects(v, t.Throttle, v.currentStage);
                     continue;
                 }
 
@@ -2194,7 +2247,7 @@ namespace KSPCoop.Client
                 }
 
                 v.ctrlState.mainThrottle = t.Throttle;
-                DriveRemoteEngineEffects(v, t.Throttle);
+                DriveRemoteEngineEffects(v, t.Throttle, v.currentStage);
             }
         }
 
@@ -2207,6 +2260,7 @@ namespace KSPCoop.Client
                     v.gameObject.SetActive(true);
                 if (v.rootPart != null && v.rootPart.gameObject != null && !v.rootPart.gameObject.activeSelf)
                     v.rootPart.gameObject.SetActive(true);
+                EnsureRemoteDiscovered(v);
 
                 for (int i = 0; i < v.parts.Count; i++)
                 {
@@ -2218,15 +2272,21 @@ namespace KSPCoop.Client
                     Renderer[] renderers = p.GetComponentsInChildren<Renderer>(true);
                     for (int r = 0; r < renderers.Length; r++)
                     {
-                        if (renderers[r] != null && !renderers[r].enabled)
-                            renderers[r].enabled = true;
+                        Renderer renderer = renderers[r];
+                        if (renderer == null) continue;
+                        if (!renderer.enabled) renderer.enabled = true;
+                        if (renderer.forceRenderingOff) renderer.forceRenderingOff = false;
                     }
                 }
 
                 CoopDiagnostics.Throttled($"vessel_vis_{v.id}", 5f, "Visible", 0, v.id.ToString(),
-                    $"Remote vessel visible: loaded={v.loaded} packed={v.packed} parts={v.parts.Count} root={(v.rootPart != null && v.rootPart.gameObject != null && v.rootPart.gameObject.activeSelf)}");
+                    $"Remote vessel visible: loaded={v.loaded} packed={v.packed} parts={v.parts.Count} root={(v.rootPart != null && v.rootPart.gameObject != null && v.rootPart.gameObject.activeSelf)} activeInHierarchy={v.gameObject.activeInHierarchy}");
             }
-            catch { }
+            catch (Exception ex)
+            {
+                CoopDiagnostics.Throttled($"vessel_vis_err_{v.id}", 5f, "Visible", 0, v.id.ToString(),
+                    $"Remote visibility failed: {ex.GetType().Name}: {ex.Message}");
+            }
         }
 
         private static void EnsureRemoteEvaVisible(Vessel v, double distMeters)
@@ -2356,23 +2416,27 @@ namespace KSPCoop.Client
             }
         }
 
-        private static void DriveRemoteEngineEffects(Vessel v, float throttle)
+        private static void DriveRemoteEngineEffects(Vessel v, float throttle, int currentStage)
         {
             if (v == null || !v.loaded || v.parts == null) return;
-            bool activeThrottle = throttle > 0.01f;
             for (int i = 0; i < v.parts.Count; i++)
             {
                 Part p = v.parts[i];
                 if (p == null || p.Modules == null) continue;
+                bool stageActive = p.inverseStage >= currentStage;
                 for (int m = 0; m < p.Modules.Count; m++)
                 {
-                    if (p.Modules[m] is ModuleEnginesFX mefx)
-                    {
-                        float fxPower = (activeThrottle && mefx.EngineIgnited) ? Mathf.Clamp01(throttle) : 0f;
-                        if (!string.IsNullOrEmpty(mefx.powerEffectName)) p.Effect(mefx.powerEffectName, fxPower, -1);
-                        if (!string.IsNullOrEmpty(mefx.runningEffectName)) p.Effect(mefx.runningEffectName, fxPower, -1);
-                        if (!string.IsNullOrEmpty(mefx.directThrottleEffectName)) p.Effect(mefx.directThrottleEffectName, fxPower, -1);
-                    }
+                    // Effect names exist only on ModuleEnginesFX, not on the base ModuleEngines.
+                    if (!(p.Modules[m] is ModuleEnginesFX mefx)) continue;
+
+                    // Do not require EngineIgnited here: on a remote client the module may not
+                    // have run its native ignition path yet. A staged engine with throttle must
+                    // still show its plume.
+                    bool burning = mefx.EngineIgnited || (stageActive && throttle > 0.001f);
+                    float fxPower = burning ? Mathf.Clamp01(throttle) : 0f;
+                    if (!string.IsNullOrEmpty(mefx.powerEffectName)) p.Effect(mefx.powerEffectName, fxPower, -1);
+                    if (!string.IsNullOrEmpty(mefx.runningEffectName)) p.Effect(mefx.runningEffectName, fxPower, -1);
+                    if (!string.IsNullOrEmpty(mefx.directThrottleEffectName)) p.Effect(mefx.directThrottleEffectName, fxPower, -1);
                 }
             }
         }
@@ -2875,6 +2939,8 @@ namespace KSPCoop.Client
                     return;
                 }
                 _invalidProtoBackoffUntil.Remove(protoPkt.VesselId);
+                if (parsedVt == VesselType.Debris && !IsFlyingDebrisProto(proto))
+                    return;
 
                 var pList = HighLogic.CurrentGame.flightState.protoVessels;
                 int pIdx = pList.FindIndex(x => x != null && x.vesselID == guid);
@@ -2894,10 +2960,8 @@ namespace KSPCoop.Client
             if (protoPkt == null || string.IsNullOrEmpty(protoPkt.VesselId)) return;
             if (Enum.TryParse(protoPkt.VesselType, out VesselType parsedVt) && !IsSyncableVesselType(parsedVt))
                 return;
-            // Debris is purely local. Syncing it created ghost "Обломки" that were loaded at
-            // stale surface coordinates, fell through terrain and exploded next to the other
-            // player, plus an extra trajectory line on the map.
-            if (parsedVt == VesselType.Debris) return;
+            // Flying debris (boosters/stages) is allowed; grounded debris remains local-only
+            // and is purged by PurgeRemoteDebrisTrajectories.
             if (_recentlyRemovedUntil.TryGetValue(protoPkt.VesselId, out float remUntil) && Time.unscaledTime < remUntil)
                 return;
 
@@ -2968,6 +3032,8 @@ namespace KSPCoop.Client
                         return;
                     }
                     _invalidProtoBackoffUntil.Remove(protoPkt.VesselId);
+                    if (parsedVt == VesselType.Debris && !IsFlyingDebrisProto(proto))
+                        return;
 
                     bool partCountChanged = existing.loaded && existing.parts != null && proto.protoPartSnapshots != null
                         && proto.protoPartSnapshots.Count != existing.parts.Count;
@@ -3198,6 +3264,8 @@ namespace KSPCoop.Client
                         return;
                     }
                     _invalidProtoBackoffUntil.Remove(protoPkt.VesselId);
+                    if (parsedVt == VesselType.Debris && !IsFlyingDebrisProto(proto))
+                        return;
 
                     HighLogic.CurrentGame.flightState.protoVessels.Add(proto);
                     proto.Load(HighLogic.CurrentGame.flightState);
@@ -3329,6 +3397,7 @@ namespace KSPCoop.Client
             try
             {
                 bool wasCoPilot = IsActingAsCoPilotOn(vesselId);
+                ForgetLocalVessel(vesselId);
                 if (wasCoPilot)
                 {
                     _coPilotVesselId = string.Empty;
@@ -3460,10 +3529,9 @@ namespace KSPCoop.Client
             if (HighLogic.LoadedScene != GameScenes.FLIGHT) return;
             if (v.state == Vessel.State.DEAD) return;
             if (!IsSyncableVesselType(v.vesselType)) return;
-            // Debris never leaves the client that created it. Sending protos for every
-            // explosion fragment caused the proto flood, persistentId churn and phantom
-            // crash-through-terrain explosions reported in the field log.
-            if (v.vesselType == VesselType.Debris) return;
+            // Debris never leaves the client that created it unless it is a flying rocket
+            // stage. Sending grounded debris caused the proto flood and phantom explosions.
+            if (v.vesselType == VesselType.Debris && !IsFlyingDebris(v)) return;
 
             string vid = v.id.ToString();
             if (!force && IsActingAsCoPilotOn(vid)) return;
@@ -3794,7 +3862,10 @@ namespace KSPCoop.Client
                 string vid = FlightGlobals.ActiveVessel.id.ToString();
                 if (FlightGlobals.ActiveVessel.situation != Vessel.Situations.PRELAUNCH || IsActingAsCoPilotOn(vid))
                 {
-                    FlightGlobals.ActiveVessel.GoOffRails();
+                    // Never GoOffRails a just-loaded co-pilot ship before its first fresh
+                    // telemetry packet: it can drop through the ground and explode.
+                    if (!IsActingAsCoPilotOn(vid) || HasFreshInterpolationTarget(vid, 2.0f))
+                        FlightGlobals.ActiveVessel.GoOffRails();
                 }
                 FlightGlobals.ActiveVessel.ResumeStaging();
 
@@ -3971,6 +4042,7 @@ namespace KSPCoop.Client
             if (HasAuthority(vid) && IsSyncableVesselType(v.vesselType))
             {
                 _localEvaVids.Remove(vid);
+                ForgetLocalVessel(vid);
                 SendRemoveById(vid, isDestroyed: v.vesselType != VesselType.EVA);
             }
         }
@@ -3987,6 +4059,7 @@ namespace KSPCoop.Client
             if ((v.state == Vessel.State.DEAD || v == FlightGlobals.ActiveVessel) && HasAuthority(vid) && IsSyncableVesselType(v.vesselType))
             {
                 _localEvaVids.Remove(vid);
+                ForgetLocalVessel(vid);
                 SendRemoveById(vid, isDestroyed: v.vesselType != VesselType.EVA);
             }
         }
@@ -4020,6 +4093,8 @@ namespace KSPCoop.Client
                 {
                     Vessel dup = kv.Value[i];
                     if (dup == null || dup == keep) continue;
+                    // Never destroy the vessel the player is currently flying.
+                    if (dup == FlightGlobals.ActiveVessel) continue;
                     try
                     {
                         if (dup.loaded) dup.Unload();
@@ -4043,6 +4118,7 @@ namespace KSPCoop.Client
                 {
                     ProtoVessel pv = protos[i];
                     if (pv == null || pv.vesselType != VesselType.Debris) continue;
+                    if (IsFlyingDebrisProto(pv)) continue;
                     string pvid = pv.vesselID.ToString();
                     if (IsRemoteOwned(pvid) || _remoteOwners.ContainsKey(pvid))
                         protos.RemoveAt(i);
@@ -4054,6 +4130,7 @@ namespace KSPCoop.Client
             {
                 Vessel dv = FlightGlobals.Vessels[i];
                 if (dv == null || dv.vesselType != VesselType.Debris || dv == FlightGlobals.ActiveVessel) continue;
+                if (IsFlyingDebris(dv)) continue;
                 string dvid = dv.id.ToString();
                 if (!IsRemoteOwned(dvid) && !_remoteOwners.ContainsKey(dvid)) continue;
                 try
@@ -4077,6 +4154,7 @@ namespace KSPCoop.Client
                 ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_CANNOT_RECOVER_REMOTE"), 4f, ScreenMessageStyle.UPPER_CENTER);
                 return;
             }
+            ForgetLocalVessel(vid);
             if (!_recoveredVids.Add(vid))
             {
                 ScreenMessages.PostScreenMessage("[Co-op] Этот корабль уже был возвращён.", 4f, ScreenMessageStyle.UPPER_CENTER);
@@ -4113,6 +4191,7 @@ namespace KSPCoop.Client
             _recentlyRemovedUntil[vid] = Time.unscaledTime + 6.0f;
             _authorities.Remove(vid);
             _interpCache.Remove(vid);
+            ForgetLocalVessel(vid);
             SendRemoveById(vid, isDestroyed: false);
         }
 
@@ -4125,6 +4204,7 @@ namespace KSPCoop.Client
 
         private void SendRemoveById(string vid, bool isDestroyed)
         {
+            ForgetLocalVessel(vid);
             _recentlyRemovedUntil[vid] = Time.unscaledTime + 8.0f;
             _net.Send(PacketSerializer.FramePacket(PacketType.VesselRemove, bw =>
             {
