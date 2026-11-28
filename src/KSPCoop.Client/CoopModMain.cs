@@ -1400,6 +1400,10 @@ namespace KSPCoop.Client
             if (string.IsNullOrEmpty(vesselId) || HighLogic.CurrentGame == null) return;
             if (!Guid.TryParse(vesselId, out Guid guid)) return;
 
+            // Remove duplicate/NaN ProtoVessels before we compute the FocusVesselAfterLoad
+            // index. Otherwise KSP drops them during scene load and switches to another craft.
+            VesselSync?.SanitizeProtoVesselsForSwitch();
+
             Vessel v = FlightGlobals.Vessels.Find(x => x.id == guid);
             int vesselIdx = -1;
 
@@ -1525,6 +1529,45 @@ namespace KSPCoop.Client
             {
                 GUILayout.Label(CoopL10n.Tr("NO_OTHER_VESSELS"));
             }
+
+            // Own vessels: lets a Co-Pilot return to their own ship without using the
+            // Tracking Station. Previously the only available buttons were for other players.
+            GUILayout.Space(8);
+            GUILayout.Label(CoopL10n.Tr("MY_VESSELS_HEADER"));
+            bool hasMyVessel = false;
+            Vessel activeNow = FlightGlobals.ActiveVessel;
+            string activeNowId = activeNow != null ? activeNow.id.ToString() : string.Empty;
+            string lastOwnedId = VesselSync != null ? VesselSync.LastOwnedVesselId : string.Empty;
+
+            if (!string.IsNullOrEmpty(lastOwnedId) && lastOwnedId != activeNowId)
+            {
+                hasMyVessel = true;
+                if (GUILayout.Button(CoopL10n.Tr("BTN_RETURN_MY_VESSEL")))
+                    SwitchToVesselAsCoPilot(lastOwnedId, CoPilotRole.Pilot);
+            }
+
+            if (FlightGlobals.Vessels != null)
+            {
+                int shown = 0;
+                for (int i = 0; i < FlightGlobals.Vessels.Count && shown < 12; i++)
+                {
+                    Vessel v = FlightGlobals.Vessels[i];
+                    if (v == null || v == activeNow || v.state == Vessel.State.DEAD) continue;
+                    if (v.vesselType == VesselType.Debris || v.vesselType == VesselType.EVA
+                        || v.vesselType == VesselType.Flag || v.vesselType == VesselType.SpaceObject
+                        || v.vesselType == VesselType.Unknown) continue;
+                    string vid = v.id.ToString();
+                    if (VesselSync != null && VesselSync.IsRemoteOwned(vid)) continue;
+                    if (vid == lastOwnedId) continue;
+                    hasMyVessel = true;
+                    shown++;
+                    if (GUILayout.Button($"{v.vesselName} ({v.vesselType})"))
+                        SwitchToVesselAsCoPilot(vid, CoPilotRole.Pilot);
+                }
+            }
+
+            if (!hasMyVessel)
+                GUILayout.Label(CoopL10n.Tr("NO_MY_VESSELS"));
 
             if (FlightGlobals.ActiveVessel != null)
             {

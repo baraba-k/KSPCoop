@@ -147,6 +147,9 @@ namespace KSPCoop.Client
             Add(l, "BTN_BOARD_COPILOT", "Board as Co-Pilot");
             Add(l, "BTN_BOARD_ENGINEER", "Board as Engineer");
             Add(l, "BTN_BOARD_OBSERVER", "Observer");
+            Add(l, "MY_VESSELS_HEADER", "<b>My vessels:</b>");
+            Add(l, "BTN_RETURN_MY_VESSEL", "Return to my vessel");
+            Add(l, "NO_MY_VESSELS", "No other own vessels.");
             Add(l, "WARP_VOTE_TITLE", "<b>Warp Request: Player {0} -> {1:N0}x</b>");
             Add(l, "WARP_VOTES", "Votes: {0} / {1}");
             Add(l, "WARP_ACCEPT", "Accept [Y]");
@@ -244,6 +247,9 @@ namespace KSPCoop.Client
             Add(l, "BTN_BOARD_COPILOT", "Сесть 2-м пилотом");
             Add(l, "BTN_BOARD_ENGINEER", "Сесть инженером");
             Add(l, "BTN_BOARD_OBSERVER", "Зритель");
+            Add(l, "MY_VESSELS_HEADER", "<b>Мои корабли:</b>");
+            Add(l, "BTN_RETURN_MY_VESSEL", "Вернуться на свой корабль");
+            Add(l, "NO_MY_VESSELS", "Других своих кораблей нет.");
             Add(l, "WARP_VOTE_TITLE", "<b>Запрос варпа: Игрок {0} -> {1:N0}x</b>");
             Add(l, "WARP_VOTES", "Голоса: {0} / {1}");
             Add(l, "WARP_ACCEPT", "Согласиться [Y]");
