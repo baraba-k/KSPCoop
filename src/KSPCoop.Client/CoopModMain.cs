@@ -28,11 +28,21 @@ namespace KSPCoop.Client
         private bool _guiVisible = true;
         private Rect _windowRect = new Rect(40, 100, 400, 540);
         private int _selectedTab = 0;
-        private readonly string[] _tabTitles = { "Сеть", "Карьера", "Экипаж", "Мир" };
+        private string[] TabTitles => new[]
+        {
+            CoopL10n.Tr("TAB_NETWORK"),
+            CoopL10n.Tr("TAB_CAREER"),
+            CoopL10n.Tr("TAB_COPILOT"),
+            CoopL10n.Tr("TAB_UNIVERSE")
+        };
 
-        // Host vs Join sub-mode (0 = Host / Создать сервер, 1 = Join / Подключиться)
+        // Host vs Join sub-mode (0 = Host, 1 = Join)
         private int _networkMode = 0;
-        private readonly string[] _networkModeTitles = { "Создать сервер", "Подключиться" };
+        private string[] NetworkModeTitles => new[]
+        {
+            CoopL10n.Tr("NET_MODE_HOST"),
+            CoopL10n.Tr("NET_MODE_JOIN")
+        };
 
         // Settings persistence & foolproof lock
         private readonly CoopSettings _settings = new CoopSettings();
@@ -557,7 +567,7 @@ namespace KSPCoop.Client
                 if (simRatio < 0.65f && VesselSync != null && VesselSync.IsAnyRemoteVesselWithin(2500.0))
                 {
                     _lastLowFpsWarnUnscaledTime = Time.unscaledTime;
-                    ScreenMessages.PostScreenMessage("[Co-op] Низкий физический FPS рядом с другим игроком — возможны рывки при сближении.", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_LOW_FPS"), 4f, ScreenMessageStyle.UPPER_CENTER);
                 }
             }
 
@@ -640,7 +650,7 @@ namespace KSPCoop.Client
 
             if (!int.TryParse(_hostPort, out int port) || port < 1 || port > 65535)
             {
-                _statusMessage = "Ошибка: неверный порт (1–65535)";
+                _statusMessage = CoopL10n.Tr("STATUS_PREFIX", "Invalid port (1-65535)");
                 return;
             }
 
@@ -984,8 +994,8 @@ namespace KSPCoop.Client
                 Rect warnRect = new Rect(Screen.width / 2 - 260, 48, 520, 56);
                 GUI.Box(warnRect, GUIContent.none);
                 GUILayout.BeginArea(warnRect);
-                GUILayout.Label($"<color=red><b>[Co-op] СТАРТ ЗАБЛОКИРОВАН!</b></color> Площадка занята: <b>{_editorLaunchBlockedBy}</b>", GUI.skin.label);
-                GUILayout.Label("Подождите, пока игрок взлетит или освободит стартовую площадку.", GUI.skin.label);
+                GUILayout.Label(CoopL10n.Tr("LAUNCH_BLOCKED_TITLE", _editorLaunchBlockedBy), GUI.skin.label);
+                GUILayout.Label(CoopL10n.Tr("LAUNCH_BLOCKED_SUB"), GUI.skin.label);
                 GUILayout.EndArea();
             }
 
@@ -994,7 +1004,7 @@ namespace KSPCoop.Client
                 Rect pauseRect = new Rect(Screen.width / 2 - 230, 110, 460, 32);
                 GUI.Box(pauseRect, GUIContent.none);
                 GUILayout.BeginArea(pauseRect);
-                GUILayout.Label("<color=yellow>[Co-op] Пауза работает только локально — время сервера продолжает идти.</color>", GUI.skin.label);
+                GUILayout.Label(CoopL10n.Tr("PAUSE_LOCAL_WARNING"), GUI.skin.label);
                 GUILayout.EndArea();
             }
         }
@@ -1003,7 +1013,7 @@ namespace KSPCoop.Client
         {
             GUILayout.BeginVertical();
 
-            _selectedTab = GUILayout.Toolbar(_selectedTab, _tabTitles);
+            _selectedTab = GUILayout.Toolbar(_selectedTab, TabTitles);
             GUILayout.Space(8);
 
             switch (_selectedTab)
@@ -1020,7 +1030,7 @@ namespace KSPCoop.Client
                 if (Updater.UpdateAvailable && !Updater.IsDownloading)
                 {
                     GUI.backgroundColor = Color.green;
-                    if (GUILayout.Button($"Доступно обновление {Updater.LatestVersion} — Скачать и перезапустить KSP", GUILayout.Height(28)))
+                    if (GUILayout.Button(CoopL10n.Tr("BTN_UPDATE_AVAILABLE", Updater.LatestVersion), GUILayout.Height(28)))
                     {
                         Updater.StartDownloadAndApply(true);
                     }
@@ -1033,8 +1043,8 @@ namespace KSPCoop.Client
                 else
                 {
                     GUILayout.BeginHorizontal();
-                    GUILayout.Label($"Версия мода: v{CoopUpdater.CurrentVersion}", GUI.skin.label);
-                    if (!Updater.IsChecking && GUILayout.Button("Проверить обновления", GUILayout.Width(170), GUILayout.Height(22)))
+                    GUILayout.Label(CoopL10n.Tr("MOD_VERSION_LABEL", CoopUpdater.CurrentVersion), GUI.skin.label);
+                    if (!Updater.IsChecking && GUILayout.Button(CoopL10n.Tr("BTN_CHECK_UPDATES"), GUILayout.Width(170), GUILayout.Height(22)))
                     {
                         Updater.CheckForUpdatesAsync(true);
                     }
@@ -1045,8 +1055,8 @@ namespace KSPCoop.Client
                     }
                 }
             }
-            GUILayout.Label($"Статус: {_statusMessage}", GUILayout.Height(24));
-            GUILayout.Label("Скрыть / показать окно: [F10]", GUI.skin.label);
+            GUILayout.Label(CoopL10n.Tr("STATUS_PREFIX", _statusMessage), GUILayout.Height(24));
+            GUILayout.Label(CoopL10n.Tr("WINDOW_FOOTER_TOGGLE"), GUI.skin.label);
 
             GUILayout.EndVertical();
             GUI.DragWindow();
@@ -1054,14 +1064,14 @@ namespace KSPCoop.Client
 
         private void DrawNetworkTab()
         {
-            GUILayout.Label("Ваш ник:");
+            GUILayout.Label(CoopL10n.Tr("YOUR_NICKNAME"));
             string newName = GUILayout.TextField(_playerName, 24);
             if (newName != _playerName) { _playerName = newName; SaveSettings(); }
             GUILayout.Space(6);
 
             if (!IsHosting && !Net.IsConnected)
             {
-                _networkMode = GUILayout.Toolbar(_networkMode, _networkModeTitles);
+                _networkMode = GUILayout.Toolbar(_networkMode, NetworkModeTitles);
                 GUILayout.Space(8);
 
                 if (_networkMode == 0)
@@ -1075,10 +1085,10 @@ namespace KSPCoop.Client
             }
             else if (IsHosting)
             {
-                GUILayout.Label($"<b>Сервер запущен прямо в игре!</b>");
-                GUILayout.Label($"Порт: <b>{EmbeddedServer.BoundPort}</b> | Пароль: {(EmbeddedServer.HasPassword ? "Да" : "Нет")}");
+                GUILayout.Label(CoopL10n.Tr("SERVER_RUNNING_INGAME"));
+                GUILayout.Label(CoopL10n.Tr("SERVER_INFO", EmbeddedServer.BoundPort, EmbeddedServer.HasPassword ? CoopL10n.Tr("YES") : CoopL10n.Tr("NO")));
                 GUILayout.Space(4);
-                GUILayout.Label("IP-адреса для подключения друга:");
+                GUILayout.Label(CoopL10n.Tr("FRIEND_IPS"));
                 for (int i = 0; i < _localIps.Count; i++)
                 {
                     GUILayout.Label($"  • {_localIps[i]}:{EmbeddedServer.BoundPort}");
@@ -1086,28 +1096,28 @@ namespace KSPCoop.Client
                 GUILayout.Space(6);
                 DrawInlinePlayersSummary();
                 GUILayout.Space(8);
-                if (GUILayout.Button("Остановить сервер", GUILayout.Height(30)))
+                if (GUILayout.Button(CoopL10n.Tr("BTN_STOP_SERVER"), GUILayout.Height(30)))
                 {
                     StopEmbeddedServer();
                 }
             }
             else if (Net.IsConnected)
             {
-                GUILayout.Label($"Подключено к {_joinIp}:{_joinPort}");
+                GUILayout.Label(CoopL10n.Tr("CONNECTED_TO", _joinIp, _joinPort));
                 GUILayout.Space(4);
                 DrawInlinePlayersSummary();
                 GUILayout.Space(6);
-                if (GUILayout.Button("Отключиться", GUILayout.Height(30)))
+                if (GUILayout.Button(CoopL10n.Tr("BTN_DISCONNECT"), GUILayout.Height(30)))
                 {
                     Net.Disconnect();
-                    _statusMessage = "Отключено";
+                    _statusMessage = CoopL10n.Tr("STATUS_DISCONNECTED");
                 }
             }
 
             if (Net.IsConnected)
             {
                 GUILayout.Space(10);
-                GUILayout.Label("Кооперативные сохранения:");
+                GUILayout.Label(CoopL10n.Tr("COOP_SAVES"));
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("Quicksave (F5)"))
                 {
@@ -1129,7 +1139,7 @@ namespace KSPCoop.Client
 
         private void DrawInlinePlayersSummary()
         {
-            GUILayout.Label($"Игроки на сервере ({_players.Count}):");
+            GUILayout.Label(CoopL10n.Tr("PLAYERS_ON_SERVER", _players.Count));
             for (int i = 0; i < _players.Count; i++)
             {
                 var p = _players[i];
@@ -1139,20 +1149,20 @@ namespace KSPCoop.Client
 
         private void DrawHostSetup()
         {
-            GUILayout.Label("IP сервера (0.0.0.0 = слушать все сети):");
+            GUILayout.Label(CoopL10n.Tr("HOST_IP_LABEL"));
             string newHostIp = GUILayout.TextField(_hostBindIp, 45);
             if (newHostIp != _hostBindIp) { _hostBindIp = newHostIp; SaveSettings(); }
 
-            GUILayout.Label("Порт (по умолчанию 25565):");
+            GUILayout.Label(CoopL10n.Tr("PORT_LABEL"));
             string newHostPort = GUILayout.TextField(_hostPort, 6);
             if (newHostPort != _hostPort) { _hostPort = newHostPort; SaveSettings(); }
 
-            GUILayout.Label("Пароль (опционально, можно пустым):");
+            GUILayout.Label(CoopL10n.Tr("PASSWORD_OPTIONAL"));
             string newHostPass = GUILayout.PasswordField(_hostPassword, '*', 32);
             if (newHostPass != _hostPassword) { _hostPassword = newHostPass; SaveSettings(); }
 
             GUILayout.Space(8);
-            if (GUILayout.Button("Создать сервер (Открыть для сети)", GUILayout.Height(32)))
+            if (GUILayout.Button(CoopL10n.Tr("BTN_START_SERVER"), GUILayout.Height(32)))
             {
                 StartEmbeddedServerAndJoin();
             }
@@ -1160,20 +1170,20 @@ namespace KSPCoop.Client
 
         private void DrawJoinSetup()
         {
-            GUILayout.Label("IP-адрес сервера:");
+            GUILayout.Label(CoopL10n.Tr("JOIN_IP_LABEL"));
             string newJoinIp = GUILayout.TextField(_joinIp, 64);
             if (newJoinIp != _joinIp) { _joinIp = newJoinIp; SaveSettings(); }
 
-            GUILayout.Label("Порт:");
+            GUILayout.Label(CoopL10n.Tr("PORT_LABEL"));
             string newJoinPort = GUILayout.TextField(_joinPort, 6);
             if (newJoinPort != _joinPort) { _joinPort = newJoinPort; SaveSettings(); }
 
-            GUILayout.Label("Пароль (если установлен на сервере):");
+            GUILayout.Label(CoopL10n.Tr("PASSWORD_JOIN"));
             string newJoinPass = GUILayout.PasswordField(_joinPassword, '*', 32);
             if (newJoinPass != _joinPassword) { _joinPassword = newJoinPass; SaveSettings(); }
 
             GUILayout.Space(8);
-            if (GUILayout.Button("Подключиться к серверу", GUILayout.Height(32)))
+            if (GUILayout.Button(CoopL10n.Tr("BTN_CONNECT"), GUILayout.Height(32)))
             {
                 _joinPort = (_joinPort ?? "").Trim();
                 _joinIp = (_joinIp ?? "").Trim();
@@ -1182,20 +1192,19 @@ namespace KSPCoop.Client
                 if (int.TryParse(_joinPort, out int port) && port >= 1 && port <= 65535)
                 {
                     SaveSettings();
-                    _statusMessage = "Подключение...";
+                    _statusMessage = CoopL10n.Tr("STATUS_CONNECTING");
                     try
                     {
-                        _statusMessage = "Подключение...";
                         Net.Connect(_joinIp, port, _playerName, _joinPassword, _localDlcInfo);
                     }
                     catch (Exception ex)
                     {
-                        _statusMessage = $"Ошибка: {ex.Message}";
+                        _statusMessage = $"Error: {ex.Message}";
                     }
                 }
                 else
                 {
-                    _statusMessage = "Некорректный порт (1-65535)";
+                    _statusMessage = "Invalid port (1-65535)";
                 }
             }
         }
@@ -1203,25 +1212,25 @@ namespace KSPCoop.Client
         private void DrawCareerTab()
         {
             if (Funding.Instance != null)
-                GUILayout.Label($"Средства (Funds): {Funding.Instance.Funds:N0}");
+                GUILayout.Label(CoopL10n.Tr("CAREER_FUNDS", Funding.Instance.Funds));
             if (ResearchAndDevelopment.Instance != null)
-                GUILayout.Label($"Наука (Science): {ResearchAndDevelopment.Instance.Science:N1}");
+                GUILayout.Label(CoopL10n.Tr("CAREER_SCIENCE", ResearchAndDevelopment.Instance.Science));
             if (Reputation.Instance != null)
-                GUILayout.Label($"Репутация: {Reputation.Instance.reputation:N0}");
-            GUILayout.Label($"Ревизия карьеры: {CareerSync.CurrentRevision}");
+                GUILayout.Label(CoopL10n.Tr("CAREER_REPUTATION", Reputation.Instance.reputation));
+            GUILayout.Label(CoopL10n.Tr("CAREER_REVISION", CareerSync.CurrentRevision));
 
             GUILayout.Space(10);
-            if (GUILayout.Button("Проверить синхронизацию (Checksum)"))
+            if (GUILayout.Button(CoopL10n.Tr("BTN_CHECK_SYNC")))
             {
                 CareerSync.SendChecksumVerification();
-                ScreenMessages.PostScreenMessage("[Co-op] Проверка контрольной суммы отправлена...", 2.5f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_CHECKSUM_SENT"), 2.5f, ScreenMessageStyle.UPPER_CENTER);
             }
 
-            if (GUILayout.Button("Отправить снимок карьеры на сервер"))
+            if (GUILayout.Button(CoopL10n.Tr("BTN_SEND_CAREER")))
             {
                 var local = CareerSync.CaptureLocalSnapshot();
                 Net.Send(PacketSerializer.SerializeCareerSnapshot(local));
-                ScreenMessages.PostScreenMessage("[Co-op] Локальная карьера отправлена.", 3f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_CAREER_SENT"), 3f, ScreenMessageStyle.UPPER_CENTER);
             }
         }
 
@@ -1301,11 +1310,11 @@ namespace KSPCoop.Client
         {
             if (Net == null || !Net.IsConnected)
             {
-                GUILayout.Label("Подключитесь к серверу или запустите хост, чтобы видеть корабли друзей и управлять ролью экипажа.");
+                GUILayout.Label(CoopL10n.Tr("CREW_NOT_CONNECTED"));
                 return;
             }
 
-            GUILayout.Label("<b>Корабли других игроков:</b>");
+            GUILayout.Label(CoopL10n.Tr("OTHER_VESSELS_HEADER"));
             bool hasOtherVessel = false;
             for (int i = 0; i < _players.Count; i++)
             {
@@ -1313,11 +1322,11 @@ namespace KSPCoop.Client
                 if (p.PlayerId != Net.LocalPlayerId && !string.IsNullOrEmpty(p.ActiveVesselId))
                 {
                     hasOtherVessel = true;
-                    GUILayout.Label($"<b>{p.PlayerName}</b> летит на: {p.ActiveVesselName}");
+                    GUILayout.Label(CoopL10n.Tr("FLYING_VESSEL", p.PlayerName, p.ActiveVesselName));
                     GUILayout.BeginHorizontal();
-                    if (GUILayout.Button("2-й пилот")) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.CoPilot);
-                    if (GUILayout.Button("Инженер")) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.Engineer);
-                    if (GUILayout.Button("Зритель")) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.Observer);
+                    if (GUILayout.Button(CoopL10n.Tr("ROLE_COPILOT"))) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.CoPilot);
+                    if (GUILayout.Button(CoopL10n.Tr("ROLE_ENGINEER"))) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.Engineer);
+                    if (GUILayout.Button(CoopL10n.Tr("ROLE_OBSERVER"))) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.Observer);
                     GUILayout.EndHorizontal();
                     GUILayout.Space(4);
                 }
@@ -1325,7 +1334,7 @@ namespace KSPCoop.Client
 
             if (!hasOtherVessel)
             {
-                GUILayout.Label("Другие игроки сейчас не управляют кораблями.");
+                GUILayout.Label(CoopL10n.Tr("NO_OTHER_VESSELS"));
             }
 
             if (FlightGlobals.ActiveVessel != null)
@@ -1334,52 +1343,52 @@ namespace KSPCoop.Client
                 Vessel v = FlightGlobals.ActiveVessel;
                 bool isAuth = VesselSync.HasAuthority(v.id.ToString());
 
-                GUILayout.Label($"Текущий активный корабль: <b>{v.vesselName}</b>");
-                GUILayout.Label($"Ваша роль: <b>{CoPilotInput.LocalRole}</b>");
-                GUILayout.Label(isAuth ? "<color=green>Режим: Вы ведёте корабль (Основной пилот)</color>" : "<color=yellow>Режим: Вы в экипаже корабля друга</color>");
+                GUILayout.Label(CoopL10n.Tr("CURRENT_ACTIVE_VESSEL", v.vesselName));
+                GUILayout.Label(CoopL10n.Tr("YOUR_ROLE", CoPilotInput.LocalRole));
+                GUILayout.Label(isAuth ? CoopL10n.Tr("MODE_MAIN_PILOT") : CoopL10n.Tr("MODE_CREW_MEMBER"));
                 GUILayout.Space(5);
 
-                GUILayout.Label("Сменить роль на текущем корабле:");
+                GUILayout.Label(CoopL10n.Tr("CHANGE_ROLE_HEADER"));
                 GUILayout.BeginHorizontal();
                 if (isAuth || !VesselSync.IsRemoteOwned(v.id.ToString()))
                 {
-                    if (GUILayout.Button("Пилот")) CoPilotInput.SetLocalRole(CoPilotRole.Pilot);
+                    if (GUILayout.Button(CoopL10n.Tr("ROLE_PILOT"))) CoPilotInput.SetLocalRole(CoPilotRole.Pilot);
                 }
-                if (GUILayout.Button("2-й пилот")) CoPilotInput.SetLocalRole(CoPilotRole.CoPilot);
-                if (GUILayout.Button("Инженер")) CoPilotInput.SetLocalRole(CoPilotRole.Engineer);
-                if (GUILayout.Button("Зритель")) CoPilotInput.SetLocalRole(CoPilotRole.Observer);
+                if (GUILayout.Button(CoopL10n.Tr("ROLE_COPILOT"))) CoPilotInput.SetLocalRole(CoPilotRole.CoPilot);
+                if (GUILayout.Button(CoopL10n.Tr("ROLE_ENGINEER"))) CoPilotInput.SetLocalRole(CoPilotRole.Engineer);
+                if (GUILayout.Button(CoopL10n.Tr("ROLE_OBSERVER"))) CoPilotInput.SetLocalRole(CoPilotRole.Observer);
                 GUILayout.EndHorizontal();
 
                 GUILayout.Space(8);
-                GUILayout.Label("Команды экипажа:");
+                GUILayout.Label(CoopL10n.Tr("CREW_COMMANDS"));
                 GUILayout.BeginHorizontal();
-                if (GUILayout.Button("Шасси")) CoPilotInput.SendDiscreteAction(DiscreteVesselAction.ToggleGear, 0, !v.ActionGroups[KSPActionGroup.Gear], isAuth);
-                if (GUILayout.Button("Свет")) CoPilotInput.SendDiscreteAction(DiscreteVesselAction.ToggleLights, 0, !v.ActionGroups[KSPActionGroup.Light], isAuth);
-                if (GUILayout.Button("Тормоз")) CoPilotInput.SendDiscreteAction(DiscreteVesselAction.ToggleBrakes, 0, !v.ActionGroups[KSPActionGroup.Brakes], isAuth);
+                if (GUILayout.Button(CoopL10n.Tr("CMD_GEAR"))) CoPilotInput.SendDiscreteAction(DiscreteVesselAction.ToggleGear, 0, !v.ActionGroups[KSPActionGroup.Gear], isAuth);
+                if (GUILayout.Button(CoopL10n.Tr("CMD_LIGHTS"))) CoPilotInput.SendDiscreteAction(DiscreteVesselAction.ToggleLights, 0, !v.ActionGroups[KSPActionGroup.Light], isAuth);
+                if (GUILayout.Button(CoopL10n.Tr("CMD_BRAKES"))) CoPilotInput.SendDiscreteAction(DiscreteVesselAction.ToggleBrakes, 0, !v.ActionGroups[KSPActionGroup.Brakes], isAuth);
                 GUILayout.EndHorizontal();
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("RCS")) CoPilotInput.SendDiscreteAction(DiscreteVesselAction.ToggleRCS, 0, !v.ActionGroups[KSPActionGroup.RCS], isAuth);
                 if (GUILayout.Button("SAS")) CoPilotInput.SendDiscreteAction(DiscreteVesselAction.ToggleSAS, 0, !v.ActionGroups[KSPActionGroup.SAS], isAuth);
-                if (GUILayout.Button("СТУПЕНЬ")) CoPilotInput.SendDiscreteAction(DiscreteVesselAction.Stage, 0, false, isAuth);
+                if (GUILayout.Button(CoopL10n.Tr("CMD_STAGE"))) CoPilotInput.SendDiscreteAction(DiscreteVesselAction.Stage, 0, false, isAuth);
                 GUILayout.EndHorizontal();
             }
         }
 
         private void DrawUniverseTab()
         {
-            GUILayout.Label($"Игроки в сессии ({_players.Count}):");
+            GUILayout.Label(CoopL10n.Tr("PLAYERS_IN_SESSION", _players.Count));
             for (int i = 0; i < _players.Count; i++)
             {
                 PlayerInfo p = _players[i];
-                string vesselDesc = string.IsNullOrEmpty(p.ActiveVesselName) ? "—" : $"{p.ActiveVesselName} ({p.RoleInActiveVessel})";
+                string vesselDesc = string.IsNullOrEmpty(p.ActiveVesselName) ? "-" : $"{p.ActiveVesselName} ({p.RoleInActiveVessel})";
                 GUILayout.Label($"• <b>{p.PlayerName}</b> (ID {p.PlayerId}) | {p.SceneName} | {vesselDesc}");
 
                 if (p.PlayerId != Net.LocalPlayerId && !string.IsNullOrEmpty(p.ActiveVesselId))
                 {
                     GUILayout.BeginHorizontal();
-                    if (GUILayout.Button("Сесть 2-м пилотом", GUILayout.Height(22))) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.CoPilot);
-                    if (GUILayout.Button("Сесть инженером", GUILayout.Height(22))) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.Engineer);
-                    if (GUILayout.Button("Зритель", GUILayout.Height(22))) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.Observer);
+                    if (GUILayout.Button(CoopL10n.Tr("BTN_BOARD_COPILOT"), GUILayout.Height(22))) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.CoPilot);
+                    if (GUILayout.Button(CoopL10n.Tr("BTN_BOARD_ENGINEER"), GUILayout.Height(22))) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.Engineer);
+                    if (GUILayout.Button(CoopL10n.Tr("BTN_BOARD_OBSERVER"), GUILayout.Height(22))) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.Observer);
                     GUILayout.EndHorizontal();
                     GUILayout.Space(2);
                 }
@@ -1393,11 +1402,11 @@ namespace KSPCoop.Client
             Rect voteRect = new Rect(Screen.width / 2 - 210, 40, 420, 115);
             GUI.Box(voteRect, GUIContent.none);
             GUILayout.BeginArea(voteRect);
-            GUILayout.Label($"<b>Запрос варпа: Игрок {ws.ProposerPlayerId} -> {proposedRate:N0}x</b>", GUI.skin.label);
-            GUILayout.Label($"Голоса: {ws.VotesFor} / {ws.VotesRequired}", GUI.skin.label);
+            GUILayout.Label(CoopL10n.Tr("WARP_VOTE_TITLE", ws.ProposerPlayerId, proposedRate), GUI.skin.label);
+            GUILayout.Label(CoopL10n.Tr("WARP_VOTES", ws.VotesFor, ws.VotesRequired), GUI.skin.label);
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Согласиться [Y]", GUILayout.Height(35))) TimeSync.CastVote(true);
-            if (GUILayout.Button("Отклонить [N]", GUILayout.Height(35))) TimeSync.CastVote(false);
+            if (GUILayout.Button(CoopL10n.Tr("WARP_ACCEPT"), GUILayout.Height(35))) TimeSync.CastVote(true);
+            if (GUILayout.Button(CoopL10n.Tr("WARP_DECLINE"), GUILayout.Height(35))) TimeSync.CastVote(false);
             GUILayout.EndHorizontal();
             GUILayout.EndArea();
         }

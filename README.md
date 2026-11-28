@@ -1,62 +1,65 @@
-# KSPCoop — Кооперативный мультиплеер для Kerbal Space Program
+# KSPCoop - Co-op Career Multiplayer for Kerbal Space Program
 
-**KSPCoop** — это мод для совместного прохождения **Карьеры (Career)** в Kerbal Space Program с другом по сети.
+[Русская версия (README_RU.md)](README_RU.md)
 
-## Основные возможности
+**KSPCoop** is a co-op multiplayer mod for Kerbal Space Program (Career Mode) designed for playing together over LAN or the Internet.
 
-- **Совместная карьера**: синхронизация средств (Funds), науки (Science), репутации (Reputation), открытых технологий, уровней зданий (VAB, SPH, LaunchPad и др.), контрактов и достижений (Milestones).
-- **Встроенный сервер и выделенный сервер**: можно запустить сервер прямо из игры (вкладка **Сеть** в окне мода по `F10`) или использовать отдельный консольный сервер `KSPCoop.Server.exe`.
-- **Синхронизация кораблей и полётов**: передача орбитальных и поверхностных состояний, стыковок, расстыковок, крушений и возврата кораблей.
-- **Совместное управление (Co-Pilot)**: несколько игроков могут находиться на одном корабле с распределением ролей (Pilot / Co-Pilot / Engineer / Observer).
-- **Согласованная перемотка времени (Time Warp)**: голосование за ускорение времени и мгновенный сброс при выходе из атмосферы или экстренных ситуациях.
-- **Защита от рассинхронов и гриферства**: проверка версии протокола, совместимости DLC, блокировка занятой стартовой площадки и защита чужих кораблей от удаления.
-- **Автообновление**: при выходе нового релиза на GitHub в окне мода появляется кнопка для скачивания и автоматического обновления без ручной замены файлов.
+## Key Features
+
+- **Shared Career Mode**: Full synchronization of Funds, Science, Reputation, unlocked tech tree nodes, KSC facility upgrade levels (VAB, SPH, LaunchPad, etc.), active contracts, and milestones.
+- **Embedded In-Game Host & Dedicated Server**: Host directly from your game session via the in-game GUI (press **F10**) or run the standalone console server (`KSPCoop.Server.exe`).
+- **Vessel & Universe Synchronization**: Real-time transmission of orbital parameters (Keplerian rails) and nearby physics bubble (< 2.5 km) with smooth interpolation, docking, staging, undocking, and crash handling.
+- **Multi-Crew Co-Piloting**: Multiple players can board the same vessel with assigned roles: Pilot, Co-Pilot, Engineer, or Observer.
+- **Warp Consensus**: Fair time acceleration voting system with instant emergency drop to 1x upon entering atmosphere or during maneuvers.
+- **Desync & Anti-Grief Protection**: Protocol version validation, DLC mismatch detection, occupied launch site locking, and remote vessel deletion prevention.
+- **Multi-Language Support**: Automatically detects and adapts to your KSP language (English, Russian, Spanish, German, French, Italian, Japanese, Simplified Chinese, Brazilian Portuguese).
+- **In-Game Auto-Updater**: Checks GitHub Releases asynchronously and updates KSPCoop DLLs with a single click in the F10 menu.
 
 ---
 
-## Установка (для игроков)
+## Installation
 
-1. Скачайте последний архив `KSPCoop_Release.zip` из раздела [**Releases**](https://github.com/baraba-k/KSPCoop/releases/latest).
-2. Распакуйте содержимое архива — скопируйте папку `GameData` в корневую папку вашей игры Kerbal Space Program (рядом с `KSP_x64.exe`), чтобы получилось:
+1. Download the latest `KSPCoop_Release.zip` from [**Releases**](https://github.com/baraba-k/KSPCoop/releases/latest).
+2. Extract the archive into your main Kerbal Space Program directory (next to `KSP_x64.exe`):
    ```text
-   <Папка KSP>/GameData/KSPCoop/Plugins/KSPCoop.Client.dll
-   <Папка KSP>/GameData/KSPCoop/Plugins/KSPCoop.Shared.dll
+   <KSP Folder>/GameData/KSPCoop/Plugins/KSPCoop.Client.dll
+   <KSP Folder>/GameData/KSPCoop/Plugins/KSPCoop.Shared.dll
    ```
-3. Запустите KSP. Окно мода открывается и скрывается клавишей **`F10`**.
+3. Start KSP. Toggle the mod interface at any time using the **`F10`** key.
 
 ---
 
-## Как играть вместе
+## How to Play Together
 
-### Вариант 1: Хост прямо из игры
-1. Запустите KSP и откройте окно мода (`F10`).
-2. На вкладке **Сеть** введите свой ник и при необходимости пароль сервера.
-3. Нажмите **Запустить сервер** и передайте другу свой IP-адрес и порт (по умолчанию `25565`).
-   - Если вы играете через интернет, откройте порт `25565` (TCP) на роутере или используйте Radmin VPN / ZeroTier / Hamachi.
+### Option 1: Host Directly In-Game
+1. Launch KSP, load your Career save, and press **F10**.
+2. On the **Network** tab, select **Host Server**, enter your nickname, and optionally set a password.
+3. Click **Start Server (Open to Network)** and share your IP address and port (default `25565`) with your friend.
+   - If playing over the Internet, forward TCP port `25565` on your router or use Radmin VPN / ZeroTier / Tailscale.
 
-### Вариант 2: Подключение к другу
-1. Откройте окно мода (`F10`) → вкладка **Сеть**.
-2. Введите свой ник, IP-адрес и порт хоста (и пароль, если он задан).
-3. Нажмите **Подключиться**.
+### Option 2: Join a Friend
+1. Launch KSP and press **F10**.
+2. On the **Network** tab, select **Connect**, enter your friend's IP, port, and password (if required).
+3. Click **Connect to Server**.
 
-### Вариант 3: Выделенный сервер
-Запустите `Server/KSPCoop.Server.exe` из архива `KSPCoop_Release.zip` на отдельном ПК или VPS.
+### Option 3: Dedicated Server
+Run `Server/KSPCoop.Server.exe` on a separate computer or VPS.
 
 ---
 
-## Сборка из исходников (для разработчиков)
+## Building from Source
 
-Требуется Windows, `.NET Framework 4.7.2` (Visual Studio 2019+ / MSBuild) и установленная KSP (для ссылок на `Assembly-CSharp.dll` и `UnityEngine*.dll`).
+Requires Windows, `.NET Framework 4.7.2` (Visual Studio 2019+ / MSBuild), and KSP assemblies (`Assembly-CSharp.dll` and `UnityEngine*.dll`).
 
 ```powershell
-# Сборка проектов в Release
+# Build in Release
 msbuild src\KSPCoop.Shared\KSPCoop.Shared.csproj /p:Configuration=Release
 msbuild src\KSPCoop.Server\KSPCoop.Server.csproj /p:Configuration=Release
 msbuild src\KSPCoop.Client\KSPCoop.Client.csproj /p:Configuration=Release
 msbuild src\KSPCoop.Tests\KSPCoop.Tests.csproj /p:Configuration=Release
 
-# Запуск модульных и сетевых тестов
+# Run unit and integration tests
 .\src\KSPCoop.Tests\bin\Release\net472\KSPCoop.Tests.exe
 ```
 
-Подробная архитектура описана в [ARCHITECTURE.md](ARCHITECTURE.md).
+Architecture details are documented in [ARCHITECTURE.md](ARCHITECTURE.md).

@@ -82,7 +82,7 @@ namespace KSPCoop.Client
                 if (flightDrift > 5.0)
                 {
                     _lastFlightDriftWarnUnscaledTime = Time.unscaledTime;
-                    ScreenMessages.PostScreenMessage($"[Co-op] Ваше время отстало от сервера на {flightDrift:F0} с (пауза). При выходе в ЦК оно синхронизируется.", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_TIME_DRIFT", flightDrift), 4f, ScreenMessageStyle.UPPER_CENTER);
                 }
             }
 
@@ -189,7 +189,7 @@ namespace KSPCoop.Client
             {
                 if (FlightGlobals.ActiveVessel != null && (FlightGlobals.ActiveVessel.situation == Vessel.Situations.FLYING || FlightGlobals.ActiveVessel.situation == Vessel.Situations.SUB_ORBITAL))
                 {
-                    ScreenMessages.PostScreenMessage("[Co-op] Обычный варп недоступен в атмосфере! Используйте физ-варп (Alt + .)", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_ATMO_WARP_BLOCKED"), 4f, ScreenMessageStyle.UPPER_CENTER);
                     return;
                 }
             }
@@ -212,7 +212,7 @@ namespace KSPCoop.Client
             }));
 
             ScreenMessages.PostScreenMessage(
-                approve ? "[Co-op] Вы проголосовали ЗА ускорение." : "[Co-op] Вы отклонили ускорение.",
+                approve ? CoopL10n.Tr("MSG_VOTED_YES") : CoopL10n.Tr("MSG_VOTED_NO"),
                 2.5f, ScreenMessageStyle.UPPER_CENTER);
         }
 
@@ -245,15 +245,15 @@ namespace KSPCoop.Client
 
                         if (!state.ProposedIsPhysicsWarp && (inAtmo || nearDock || nearSoi))
                         {
-                            string why = inAtmo ? "вы летите в атмосфере" : nearDock ? "вы сближаетесь/стыкуетесь" : "скорый переход SOI";
-                            ScreenMessages.PostScreenMessage($"[Co-op] Запрос варпа отклонён: {why}!", 4f, ScreenMessageStyle.UPPER_CENTER);
+                            string why = inAtmo ? "atmosphere" : nearDock ? "rendezvous / docking" : "SOI transition";
+                            ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_WARP_REJECTED", why), 4f, ScreenMessageStyle.UPPER_CENTER);
                             CastVote(false);
                             break;
                         }
 
                         float proposedRate = WarpConsensusManager.GetRate(state.ProposedWarpIndex, state.ProposedIsPhysicsWarp);
                         ScreenMessages.PostScreenMessage(
-                            $"[Co-op] Запрос варпа: Игрок {state.ProposerPlayerId} предлагает {proposedRate:N0}x! [Y] — Да, [N] — Нет.",
+                            CoopL10n.Tr("MSG_WARP_PROPOSAL", state.ProposerPlayerId, proposedRate),
                             5f, ScreenMessageStyle.UPPER_CENTER);
                     }
                     break;
@@ -265,7 +265,7 @@ namespace KSPCoop.Client
                     if (state.CurrentWarpIndex > 0)
                     {
                         ScreenMessages.PostScreenMessage(
-                            $"[Co-op] Ускорение времени -> {state.CurrentWarpRate:N0}x",
+                            CoopL10n.Tr("MSG_WARP_STARTED", state.CurrentWarpRate),
                             3f, ScreenMessageStyle.UPPER_CENTER);
                     }
                     break;
@@ -276,7 +276,7 @@ namespace KSPCoop.Client
                     _warpProposalCooldownUntil = Time.unscaledTime + 5.0f;
                     ApplyWarpRate(0, false);
                     ScreenMessages.PostScreenMessage(
-                        "[Co-op] Запрос ускорения времени отклонён.",
+                        CoopL10n.Tr("MSG_WARP_DECLINED_ALL"),
                         3f, ScreenMessageStyle.UPPER_CENTER);
                     break;
             }
