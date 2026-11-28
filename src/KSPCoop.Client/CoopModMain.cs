@@ -117,6 +117,7 @@ namespace KSPCoop.Client
         // Buffered state received while client is in MainMenu / transitioning into SpaceCenter
         private CareerStateSnapshot _pendingCareerSnapshot;
         private readonly List<VesselProtoPacket> _pendingProtoVessels = new List<VesselProtoPacket>();
+        private readonly List<(string vid, bool isDestroyed)> _pendingVesselRemoves = new List<(string, bool)>();
         private double? _pendingUtc;
         private int _pendingWarpIndex = 0;
         private bool _pendingWarpIsPhysics = false;
@@ -248,6 +249,9 @@ namespace KSPCoop.Client
                 CoPilotInput.SetLocalRole(CoPilotRole.Pilot);
                 CoPilotInput.RemoveCoPilotLocks();
             };
+            VesselSync.ShouldSuppressRemoteActionGroup = grp => CoPilotInput != null && CoPilotInput.ShouldSuppressRemoteGroup(grp);
+            VesselSync.OnActionGroupsApplied = v => CoPilotInput?.SyncObservedActionGroups(v);
+            VesselSync.OnCoPilotStagePressed = () => CoPilotInput?.SendDiscreteAction(DiscreteVesselAction.Stage, 0, false, false);
             VesselSync.OnProtoArrived = vid =>
             {
                 if (!string.IsNullOrEmpty(_pendingBoardVesselId) && _pendingBoardVesselId == vid)
@@ -433,7 +437,7 @@ namespace KSPCoop.Client
                 CoPilotInput?.LeaveCurrentVessel();
                 CoPilotInput?.SetLocalRole(CoPilotRole.Pilot);
                 UnlockControls();
-                InputLockManager.RemoveControlLock("KSPCoop_CoPilotLock");
+                InputLockManager.RemoveControlLock("KSPCoop_CoPilot_Lock");
                 _pendingBoardVesselId = string.Empty;
                 _pendingBoardForceNow = false;
                 _intendedBoardVesselId = string.Empty;
@@ -466,6 +470,15 @@ namespace KSPCoop.Client
                     VesselSync.HandleRemoteProtoVessel(_pendingProtoVessels[i]);
                 }
                 _pendingProtoVessels.Clear();
+            }
+
+            if (_pendingVesselRemoves.Count > 0)
+            {
+                for (int i = 0; i < _pendingVesselRemoves.Count; i++)
+                {
+                    VesselSync.HandleRemoteVesselRemove(_pendingVesselRemoves[i].vid, _pendingVesselRemoves[i].isDestroyed);
+                }
+                _pendingVesselRemoves.Clear();
             }
 
             if (_pendingUtc.HasValue)
@@ -642,6 +655,7 @@ namespace KSPCoop.Client
                 _lastFlightCoPilotVesselId = string.Empty;
             }
             CoPilotInput?.UpdateCoPilotHotkeys(isCoPilotActive);
+            CoPilotInput?.PollFallbackInputs(isCoPilotActive);
 
             // H1 Yellow-Clock / Low-FPS proximity warning in Flight
             if (Net != null && Net.IsConnected && HighLogic.LoadedScene == GameScenes.FLIGHT && Time.unscaledTime - _lastLowFpsWarnUnscaledTime > 15f)
@@ -924,8 +938,10 @@ namespace KSPCoop.Client
                     {
                         string vid = br.ReadString();
                         bool isDestroyed = ms.Position < ms.Length && br.ReadBoolean();
-                        if (IsInCareerScene())
+                        if (IsInCareerScene() && !_transitioningToCareer)
                             VesselSync.HandleRemoteVesselRemove(vid, isDestroyed);
+                        else
+                            _pendingVesselRemoves.Add((vid, isDestroyed));
                     }
                     break;
 
@@ -1512,9 +1528,9 @@ namespace KSPCoop.Client
                 {
                     if (GUILayout.Button(CoopL10n.Tr("ROLE_PILOT"))) CoPilotInput.SetLocalRole(CoPilotRole.Pilot);
                 }
-                if (GUILayout.Button(CoopL10n.Tr("ROLE_COPILOT"))) CoPilotInput.SetLocalRole(CoPilotRole.CoPilot);
-                if (GUILayout.Button(CoopL10n.Tr("ROLE_ENGINEER"))) CoPilotInput.SetLocalRole(CoPilotRole.Engineer);
-                if (GUILayout.Button(CoopL10n.Tr("ROLE_OBSERVER"))) CoPilotInput.SetLocalRole(CoPilotRole.Observer);
+                if (GUILayout.Button(CoopL10n.Tr("ROLE_COPILOT"))) { _intendedBoardVesselId = v.id.ToString(); _intendedBoardRole = CoPilotRole.CoPilot; CoPilotInput.SetLocalRole(CoPilotRole.CoPilot); }
+                if (GUILayout.Button(CoopL10n.Tr("ROLE_ENGINEER"))) { _intendedBoardVesselId = v.id.ToString(); _intendedBoardRole = CoPilotRole.Engineer; CoPilotInput.SetLocalRole(CoPilotRole.Engineer); }
+                if (GUILayout.Button(CoopL10n.Tr("ROLE_OBSERVER"))) { _intendedBoardVesselId = v.id.ToString(); _intendedBoardRole = CoPilotRole.Observer; CoPilotInput.SetLocalRole(CoPilotRole.Observer); }
                 GUILayout.EndHorizontal();
 
                 GUILayout.Space(8);

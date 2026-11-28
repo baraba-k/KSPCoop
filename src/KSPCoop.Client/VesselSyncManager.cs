@@ -84,6 +84,8 @@ namespace KSPCoop.Client
         private readonly List<string> _protoFlushScratch = new List<string>();
         private readonly Dictionary<string, int> _lastEmptyResourceCount = new Dictionary<string, int>();
         private readonly Dictionary<string, float> _recentlyRemovedUntil = new Dictionary<string, float>();
+        private readonly Dictionary<string, float> _lastProtoRequestedAt = new Dictionary<string, float>();
+        private string _lastLocalReadyVid = string.Empty;
 
         private float _lastDebrisSendUnscaledTime = 0f;
         private long _stateSequenceNumber = 0;
@@ -108,6 +110,8 @@ namespace KSPCoop.Client
             _authorityRequested.Clear();
             _lastEmptyResourceCount.Clear();
             _recentlyRemovedUntil.Clear();
+            _lastProtoRequestedAt.Clear();
+            _lastLocalReadyVid = string.Empty;
             _stateSequenceNumber = 0;
             if (FlightGlobals.ActiveVessel != null)
             {
@@ -151,6 +155,7 @@ namespace KSPCoop.Client
             GameEvents.onCrewBoardVessel.Add(OnCrewBoardVessel);
             GameEvents.OnRevertToLaunchFlightState.Add(OnRevertFlightState);
             GameEvents.OnRevertToPrelaunchFlightState.Add(OnRevertFlightState);
+            GameEvents.onStageActivate.Add(OnStageActivate);
         }
 
         public void UnregisterHooks()
@@ -172,6 +177,17 @@ namespace KSPCoop.Client
             GameEvents.onCrewBoardVessel.Remove(OnCrewBoardVessel);
             GameEvents.OnRevertToLaunchFlightState.Remove(OnRevertFlightState);
             GameEvents.OnRevertToPrelaunchFlightState.Remove(OnRevertFlightState);
+            GameEvents.onStageActivate.Remove(OnStageActivate);
+        }
+
+        private void OnStageActivate(int stage)
+        {
+            if (_applyingRemote || !_net.IsConnected || HighLogic.LoadedScene != GameScenes.FLIGHT) return;
+            Vessel active = FlightGlobals.ActiveVessel;
+            if (active != null && IsActingAsCoPilotOn(active.id.ToString()))
+            {
+                OnCoPilotStagePressed?.Invoke();
+            }
         }
 
         private void OnSceneLoadRequested(GameScenes scene)
@@ -412,6 +428,20 @@ namespace KSPCoop.Client
                         SetCoPilotTarget(vid);
                         RequestFreshProto(vid);
                         OnAutoJoinedRemoteVessel?.Invoke(vid);
+                    }
+
+                    if (!IsActingAsCoPilotOn(vid) && !IsRemoteOwned(vid) && _lastLocalReadyVid != vid)
+                    {
+                        _lastLocalReadyVid = vid;
+                        _coPilotVesselId = string.Empty;
+                        active.gravityMultiplier = 1.0;
+                        if (active.situation != Vessel.Situations.PRELAUNCH)
+                            SetVesselPartsKinematic(active, false);
+                        OnLocalPilotReady?.Invoke();
+                    }
+                    else if (IsActingAsCoPilotOn(vid))
+                    {
+                        _lastLocalReadyVid = string.Empty;
                     }
 
                     if (!IsActingAsCoPilotOn(vid) && (!_authorities.TryGetValue(vid, out int owner) || owner == 0))
@@ -663,10 +693,33 @@ namespace KSPCoop.Client
                         pv.orbitSnapShot.epoch = pkt.Epoch;
                         pv.orbitSnapShot.ReferenceBodyIndex = pkt.BodyIndex;
                     }
+                    else if (pv.orbitSnapShot != null && (sit == Vessel.Situations.FLYING || sit == Vessel.Situations.SUB_ORBITAL || sit == Vessel.Situations.ORBITING || sit == Vessel.Situations.ESCAPING)
+                        && IsFinite(pkt.Latitude) && IsFinite(pkt.Longitude) && IsFinite(pkt.Altitude))
+                    {
+                        try
+                        {
+                            Quaternion invBR = Quaternion.Inverse(body.bodyTransform.rotation);
+                            Vector3d wp = body.GetWorldSurfacePosition(pkt.Latitude, pkt.Longitude, pkt.Altitude);
+                            Vector3d wVel = body.bodyTransform.rotation * new Vector3d(pkt.VelX, pkt.VelY, pkt.VelZ) + body.getRFrmVel(wp);
+                            if (IsValidVector3d(wp) && IsValidVector3d(wVel) && wVel.sqrMagnitude > 1.0)
+                            {
+                                var liveO = new Orbit();
+                                liveO.UpdateFromStateVectors((wp - body.position).xzy, wVel.xzy, body, Planetarium.GetUniversalTime());
+                                if (IsValidOrbit(liveO.semiMajorAxis, liveO.eccentricity, liveO.inclination, liveO.LAN, liveO.argumentOfPeriapsis, liveO.meanAnomalyAtEpoch, liveO.epoch))
+                                    pv.orbitSnapShot = new OrbitSnapshot(liveO);
+                            }
+                        }
+                        catch { }
+                    }
                 }
             }
 
             Vessel v = FlightGlobals.Vessels.Find(x => x.id == guid);
+            if (v != null && (v.state == Vessel.State.DEAD || (v.loaded && v.parts != null && v.parts.Count == 0)) && v != FlightGlobals.ActiveVessel)
+            {
+                try { v.Die(); } catch { }
+                v = null;
+            }
             if (v == null && pv != null)
             {
                 pv.Load(HighLogic.CurrentGame.flightState);
@@ -679,7 +732,15 @@ namespace KSPCoop.Client
                     TuneVesselRanges(v);
                 }
             }
-            if (v == null) return;
+            if (v == null)
+            {
+                if (pkt.OwnerPlayerId != 0 && (!_lastProtoRequestedAt.TryGetValue(pkt.VesselId, out float lastReq) || Time.unscaledTime - lastReq > 2.0f))
+                {
+                    _lastProtoRequestedAt[pkt.VesselId] = Time.unscaledTime;
+                    RequestFreshProto(pkt.VesselId);
+                }
+                return;
+            }
 
             // 2. Keep vessel coordinates, name, and situation consistent across all scenes
             if (!string.IsNullOrEmpty(pkt.VesselName))
@@ -687,9 +748,12 @@ namespace KSPCoop.Client
                 v.vesselName = pkt.VesselName;
                 if (v.protoVessel != null) v.protoVessel.vesselName = pkt.VesselName;
             }
-            if (IsFinite(pkt.Latitude)) v.latitude = pkt.Latitude;
-            if (IsFinite(pkt.Longitude)) v.longitude = pkt.Longitude;
-            if (IsFinite(pkt.Altitude)) v.altitude = pkt.Altitude;
+            if (!isCoPilot || !v.loaded)
+            {
+                if (IsFinite(pkt.Latitude)) v.latitude = pkt.Latitude;
+                if (IsFinite(pkt.Longitude)) v.longitude = pkt.Longitude;
+                if (IsFinite(pkt.Altitude)) v.altitude = pkt.Altitude;
+            }
             bool situationChanged = v.situation != sit;
             v.situation = sit;
             v.Landed = (sit == Vessel.Situations.LANDED || sit == Vessel.Situations.PRELAUNCH);
@@ -727,18 +791,27 @@ namespace KSPCoop.Client
                 if (isCoPilot)
                     ApplyAuthoritativeThrottleToInput?.Invoke(pkt.MainThrottle);
             }
-            v.ActionGroups.SetGroup(KSPActionGroup.SAS, pkt.SasEnabled);
-            if (isCoPilot && v.Autopilot != null)
+            if (ShouldSuppressRemoteActionGroup == null || !ShouldSuppressRemoteActionGroup(KSPActionGroup.SAS))
             {
-                if (pkt.SasEnabled && !v.Autopilot.Enabled)
-                    try { v.Autopilot.Enable(); } catch { }
-                else if (!pkt.SasEnabled && v.Autopilot.Enabled)
-                    try { v.Autopilot.Disable(); } catch { }
+                v.ActionGroups.SetGroup(KSPActionGroup.SAS, pkt.SasEnabled);
+                if (isCoPilot && v.Autopilot != null)
+                {
+                    if (pkt.SasEnabled && !v.Autopilot.Enabled)
+                        try { v.Autopilot.Enable(); } catch { }
+                    else if (!pkt.SasEnabled && v.Autopilot.Enabled)
+                        try { v.Autopilot.Disable(); } catch { }
+                }
             }
-            v.ActionGroups.SetGroup(KSPActionGroup.RCS, pkt.RcsEnabled);
-            v.ActionGroups.SetGroup(KSPActionGroup.Gear, pkt.GearDown);
-            v.ActionGroups.SetGroup(KSPActionGroup.Light, pkt.LightsOn);
-            v.ActionGroups.SetGroup(KSPActionGroup.Brakes, pkt.BrakesOn);
+            if (ShouldSuppressRemoteActionGroup == null || !ShouldSuppressRemoteActionGroup(KSPActionGroup.RCS))
+                v.ActionGroups.SetGroup(KSPActionGroup.RCS, pkt.RcsEnabled);
+            if (ShouldSuppressRemoteActionGroup == null || !ShouldSuppressRemoteActionGroup(KSPActionGroup.Gear))
+                v.ActionGroups.SetGroup(KSPActionGroup.Gear, pkt.GearDown);
+            if (ShouldSuppressRemoteActionGroup == null || !ShouldSuppressRemoteActionGroup(KSPActionGroup.Light))
+                v.ActionGroups.SetGroup(KSPActionGroup.Light, pkt.LightsOn);
+            if (ShouldSuppressRemoteActionGroup == null || !ShouldSuppressRemoteActionGroup(KSPActionGroup.Brakes))
+                v.ActionGroups.SetGroup(KSPActionGroup.Brakes, pkt.BrakesOn);
+            if (isCoPilot)
+                OnActionGroupsApplied?.Invoke(v);
 
             // Activate engine modules and plumes only when throttle or stage actually changes (H2 performance optimization)
             bool engineDirty = !_lastAppliedEngineState.TryGetValue(pkt.VesselId, out var prevEng)
@@ -828,10 +901,6 @@ namespace KSPCoop.Client
             {
                 v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.REDRAW_AND_RECALCULATE;
             }
-            if ((addedRenderer || situationChanged) && HighLogic.LoadedScene == GameScenes.TRACKSTATION)
-            {
-                RefreshTrackingStationList();
-            }
 
             if (v.orbitDriver != null && v.orbitDriver.referenceBody != body)
             {
@@ -883,6 +952,8 @@ namespace KSPCoop.Client
                         if (IsValidVector3d(orbWorld))
                         {
                             v.orbitDriver.pos = (orbWorld - body.position).xzy;
+                            v.CoMD = orbWorld;
+                            v.CoM = (Vector3)orbWorld;
                             if (v.vesselTransform != null)
                                 v.vesselTransform.position = orbWorld;
                         }
@@ -900,9 +971,15 @@ namespace KSPCoop.Client
                     Vector3d relSrfPos = body.GetRelSurfacePosition(v.latitude, v.longitude, v.altitude);
                     if (IsValidVector3d(relSrfPos))
                     {
+                        Vector3d srfWorld = body.position + relSrfPos;
                         v.orbitDriver.pos = relSrfPos.xzy;
-                        if (!v.loaded && v.vesselTransform != null)
-                            v.vesselTransform.position = body.position + relSrfPos;
+                        if (!v.loaded)
+                        {
+                            v.CoMD = srfWorld;
+                            v.CoM = (Vector3)srfWorld;
+                            if (v.vesselTransform != null)
+                                v.vesselTransform.position = srfWorld;
+                        }
                     }
                     if (v.orbitDriver.Renderer != null)
                     {
@@ -912,16 +989,24 @@ namespace KSPCoop.Client
             }
             else if (!v.loaded && v.orbitDriver != null)
             {
-                // Unloaded flying craft with initial sub-100m SMA: place vesselTransform directly on surface-derived world pos so Map icon isn't at planet center
+                // Unloaded flying craft with initial sub-100m SMA: update CoMD & vesselTransform directly so Map icon isn't at planet center
                 if (v.orbitDriver.updateMode == OrbitDriver.UpdateMode.IDLE)
                     v.orbitDriver.SetOrbitMode(OrbitDriver.UpdateMode.UPDATE);
                 Vector3d relSrfPos = body.GetRelSurfacePosition(v.latitude, v.longitude, v.altitude);
                 if (IsValidVector3d(relSrfPos))
                 {
+                    Vector3d srfWorld = body.position + relSrfPos;
                     v.orbitDriver.pos = relSrfPos.xzy;
+                    v.CoMD = srfWorld;
+                    v.CoM = (Vector3)srfWorld;
                     if (v.vesselTransform != null)
-                        v.vesselTransform.position = body.position + relSrfPos;
+                        v.vesselTransform.position = srfWorld;
                 }
+            }
+
+            if ((addedRenderer || situationChanged) && HighLogic.LoadedScene == GameScenes.TRACKSTATION)
+            {
+                RefreshTrackingStationList();
             }
 
             // 4. Physical Bubble Interpolation Target (body-relative to survive FloatingOrigin shifts)
@@ -929,10 +1014,11 @@ namespace KSPCoop.Client
             double targetAlt = pkt.Altitude;
             if (sit == Vessel.Situations.LANDED || sit == Vessel.Situations.PRELAUNCH)
             {
-                // W1 PQS Terrain Clamp: prevent differing client terrain polygons from burying landed craft underground
+                // W1 PQS Terrain Clamp: allow EVA Kerbals to walk on launchpads/vessels cleanly while keeping landed ships above terrain
                 double localTerrainAlt = body.TerrainAltitude(pkt.Latitude, pkt.Longitude, true);
-                if (IsFinite(localTerrainAlt) && targetAlt < localTerrainAlt + 0.15)
-                    targetAlt = localTerrainAlt + 0.15;
+                double padMargin = (v.vesselType == VesselType.EVA) ? -0.1 : 0.15;
+                if (IsFinite(localTerrainAlt) && targetAlt < localTerrainAlt + padMargin)
+                    targetAlt = localTerrainAlt + padMargin;
             }
             Vector3d worldPos = body.GetWorldSurfacePosition(pkt.Latitude, pkt.Longitude, targetAlt);
             Quaternion rawRot = new Quaternion(pkt.RotX, pkt.RotY, pkt.RotZ, pkt.RotW);
@@ -1091,6 +1177,9 @@ namespace KSPCoop.Client
         public Action<string> OnAutoJoinedRemoteVessel { get; set; }
         public Action OnLocalPilotReady { get; set; }
         public Action<string> OnProtoArrived { get; set; }
+        public Func<KSPActionGroup, bool> ShouldSuppressRemoteActionGroup { get; set; }
+        public Action<Vessel> OnActionGroupsApplied { get; set; }
+        public Action OnCoPilotStagePressed { get; set; }
 
         private static bool IsDockingMagnetActiveBetween(Vessel a, Vessel b)
         {
@@ -1237,7 +1326,9 @@ namespace KSPCoop.Client
                 if (!v.loaded) continue;
 
                 bool remoteIsLanded = t.Situation == "LANDED" || t.Situation == "PRELAUNCH" || t.Situation == "SPLASHED";
-                double maxVisualRange = (remoteIsLanded || v.vesselType == VesselType.Debris) ? 2500.0 : 50000.0;
+                double maxVisualRange = (v.vesselType == VesselType.Debris)
+                    ? 2500.0
+                    : (v.vesselType == VesselType.EVA ? 5000.0 : (remoteIsLanded ? 2500.0 : 50000.0));
                 if (!isActive && distMeters > maxVisualRange + 500.0)
                 {
                     if (!v.packed) { try { v.GoOnRails(); } catch { } }
@@ -1588,20 +1679,62 @@ namespace KSPCoop.Client
                     }
                     if (existing.loaded && existing.parts != null && proto.protoPartSnapshots != null && proto.protoPartSnapshots.Count == existing.parts.Count)
                     {
-                        // Sync exact per-part resources (LiquidFuel, Oxidizer, SolidFuel, MonoPropellant, EC) without reloading vessel
+                        bool crewChanged = false;
+                        // Sync exact per-part resources (LiquidFuel, Oxidizer, SolidFuel, MonoPropellant, EC) and crew without reloading vessel
                         for (int i = 0; i < existing.parts.Count; i++)
                         {
                             Part p = existing.parts[i];
                             var pps = proto.protoPartSnapshots[i];
-                            if (p?.Resources == null || pps?.resources == null) continue;
-                            for (int r = 0; r < pps.resources.Count; r++)
+                            if (p == null || pps == null) continue;
+                            if (p.Resources != null && pps.resources != null)
                             {
-                                var pres = pps.resources[r];
-                                if (pres == null) continue;
-                                PartResource res = p.Resources.Get(pres.resourceName);
-                                if (res != null)
-                                    res.amount = pres.amount;
+                                for (int r = 0; r < pps.resources.Count; r++)
+                                {
+                                    var pres = pps.resources[r];
+                                    if (pres == null) continue;
+                                    PartResource res = p.Resources.Get(pres.resourceName);
+                                    if (res != null)
+                                        res.amount = pres.amount;
+                                }
                             }
+                            if (p.protoModuleCrew != null && pps.protoCrewNames != null)
+                            {
+                                for (int c = p.protoModuleCrew.Count - 1; c >= 0; c--)
+                                {
+                                    var pcm = p.protoModuleCrew[c];
+                                    if (pcm != null && !pps.protoCrewNames.Contains(pcm.name))
+                                    {
+                                        p.RemoveCrewmember(pcm);
+                                        crewChanged = true;
+                                    }
+                                }
+                                if (HighLogic.CurrentGame?.CrewRoster != null)
+                                {
+                                    for (int c = 0; c < pps.protoCrewNames.Count; c++)
+                                    {
+                                        string cname = pps.protoCrewNames[c];
+                                        if (string.IsNullOrEmpty(cname)) continue;
+                                        if (!p.protoModuleCrew.Exists(m => m != null && m.name == cname))
+                                        {
+                                            ProtoCrewMember rosterKerbal = HighLogic.CurrentGame.CrewRoster[cname];
+                                            if (rosterKerbal != null)
+                                            {
+                                                p.AddCrewmember(rosterKerbal);
+                                                crewChanged = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (crewChanged)
+                        {
+                            try
+                            {
+                                existing.RebuildCrewList();
+                                GameEvents.onVesselCrewWasModified.Fire(existing);
+                            }
+                            catch { }
                         }
                     }
                     if (HighLogic.LoadedScene == GameScenes.FLIGHT && partCountChanged && FlightGlobals.ActiveVessel != null
@@ -1682,7 +1815,29 @@ namespace KSPCoop.Client
 
                         EnsureOrbitRenderer(newV);
 
-                        // Do NOT unpack/Load unconditionally here! Let InterpolateRemoteVessels Load within 25km and GoOffRails within 1.8km
+                        // Initialize world CoMD immediately so unloaded vessel icons never appear at planet center
+                        CelestialBody protoBody = (proto.orbitSnapShot != null && proto.orbitSnapShot.ReferenceBodyIndex >= 0 && proto.orbitSnapShot.ReferenceBodyIndex < FlightGlobals.Bodies.Count)
+                            ? FlightGlobals.Bodies[proto.orbitSnapShot.ReferenceBodyIndex]
+                            : FlightGlobals.GetHomeBody();
+                        if (_interpCache.TryGetValue(protoPkt.VesselId, out var cacheT) && cacheT.Body != null)
+                        {
+                            Vector3d cw = cacheT.GetWorldPos();
+                            newV.CoMD = cw;
+                            newV.CoM = (Vector3)cw;
+                            if (newV.vesselTransform != null) newV.vesselTransform.position = cw;
+                        }
+                        else if (protoBody != null)
+                        {
+                            Vector3d pw = protoBody.GetWorldSurfacePosition(proto.latitude, proto.longitude, proto.altitude);
+                            if (IsValidVector3d(pw))
+                            {
+                                newV.CoMD = pw;
+                                newV.CoM = (Vector3)pw;
+                                if (newV.vesselTransform != null) newV.vesselTransform.position = pw;
+                            }
+                        }
+
+                        // Do NOT unpack/Load unconditionally here! Let InterpolateRemoteVessels Load at safe distance
                         // so a stale PRELAUNCH proto never spawns & explodes on top of the local player's LaunchPad vessel.
 
                         GameEvents.onVesselCreate.Fire(newV);
@@ -2016,9 +2171,32 @@ namespace KSPCoop.Client
             // onFlightReady fires before onLevelWasLoadedGUIReady; clear transition flag immediately
             // so Revert to Launch / new launch ALWAYS broadcasts the active vessel proto & pad occupancy!
             _isSceneTransitioning = false;
+
+            // Keep any remote flying vessels cleanly on rails at their live telemetry BEFORE LaunchPad physics runs
+            if (FlightGlobals.Vessels != null)
+            {
+                for (int i = 0; i < FlightGlobals.Vessels.Count; i++)
+                {
+                    Vessel rv = FlightGlobals.Vessels[i];
+                    if (rv == null || rv == FlightGlobals.ActiveVessel) continue;
+                    TuneVesselRanges(rv);
+                    string rvid = rv.id.ToString();
+                    if (_interpCache.TryGetValue(rvid, out var rt) && rt.Body != null)
+                    {
+                        Vector3d rw = rt.GetWorldPos();
+                        if (!rv.packed) try { rv.GoOnRails(); } catch { }
+                        rv.CoMD = rw;
+                        rv.CoM = (Vector3)rw;
+                        if (rv.vesselTransform != null) rv.vesselTransform.position = rw;
+                        if (rv.orbitDriver != null) rv.orbitDriver.pos = (rw - rt.Body.position).xzy;
+                    }
+                }
+            }
+
             if (FlightGlobals.ActiveVessel != null)
             {
                 TuneVesselRanges(FlightGlobals.ActiveVessel);
+                try { FlightGlobals.ActiveVessel.mainBody?.pqsController?.SetTarget(FlightGlobals.ActiveVessel.vesselTransform); } catch { }
                 // Safe launchpad spawn: DO NOT force GoOffRails on PRELAUNCH vessels!
                 // Let KSP's native 2-second physics hold settle the craft onto the pad to prevent explosions!
                 if (FlightGlobals.ActiveVessel.situation != Vessel.Situations.PRELAUNCH)
@@ -2061,13 +2239,14 @@ namespace KSPCoop.Client
                 else if (!IsActingAsCoPilotOn(vid))
                 {
                     _coPilotVesselId = string.Empty;
+                    _lastLocalReadyVid = vid;
                     FlightGlobals.ActiveVessel.gravityMultiplier = 1.0;
                     if (FlightGlobals.ActiveVessel.situation != Vessel.Situations.PRELAUNCH)
                     {
                         SetVesselPartsKinematic(FlightGlobals.ActiveVessel, false);
                     }
                     OnLocalPilotReady?.Invoke();
-                    InputLockManager.RemoveControlLock("KSPCoop_CoPilotLock");
+                    InputLockManager.RemoveControlLock("KSPCoop_CoPilot_Lock");
                     InputLockManager.RemoveControlLock("KSPCoop_GUI_Lock");
                     if (FlightDriver.Pause)
                     {

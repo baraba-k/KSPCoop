@@ -36,8 +36,31 @@ namespace KSPCoop.Client
         // Remote inputs received from co-pilots: PlayerId -> Entry
         private readonly Dictionary<int, RemoteInputEntry> _remoteInputs =
             new Dictionary<int, RemoteInputEntry>();
+        private readonly Dictionary<int, CoPilotRole> _playerRoles =
+            new Dictionary<int, CoPilotRole>();
 
         private readonly List<int> _staleKeys = new List<int>();
+        private bool _flyByWireRanThisFrame = false;
+        private readonly Dictionary<KSPActionGroup, float> _groupOverrideUntil =
+            new Dictionary<KSPActionGroup, float>();
+        private string _obsVesselId = string.Empty;
+        private bool _obsSas, _obsRcs, _obsGear, _obsLight, _obsBrakes;
+
+        public bool ShouldSuppressRemoteGroup(KSPActionGroup grp)
+        {
+            return _groupOverrideUntil.TryGetValue(grp, out float until) && Time.unscaledTime < until;
+        }
+
+        public void SyncObservedActionGroups(Vessel v)
+        {
+            if (v == null) return;
+            _obsVesselId = v.id.ToString();
+            if (!ShouldSuppressRemoteGroup(KSPActionGroup.SAS)) _obsSas = v.ActionGroups[KSPActionGroup.SAS];
+            if (!ShouldSuppressRemoteGroup(KSPActionGroup.RCS)) _obsRcs = v.ActionGroups[KSPActionGroup.RCS];
+            if (!ShouldSuppressRemoteGroup(KSPActionGroup.Gear)) _obsGear = v.ActionGroups[KSPActionGroup.Gear];
+            if (!ShouldSuppressRemoteGroup(KSPActionGroup.Light)) _obsLight = v.ActionGroups[KSPActionGroup.Light];
+            if (!ShouldSuppressRemoteGroup(KSPActionGroup.Brakes)) _obsBrakes = v.ActionGroups[KSPActionGroup.Brakes];
+        }
         private readonly List<KeyValuePair<CoPilotRole, VesselControlInput>> _blendBuffer =
             new List<KeyValuePair<CoPilotRole, VesselControlInput>>();
 
@@ -70,46 +93,71 @@ namespace KSPCoop.Client
                 return;
             }
 
-            if (!_coPilotLocksApplied)
+            // Never lock SAS/RCS/Gear/Lights/Brakes on the HUD so crew can click them directly in KSP UI!
+            // Only lock STAGING for roles not permitted to stage (Engineer / Observer).
+            bool needStageLock = _localRole == CoPilotRole.Engineer || _localRole == CoPilotRole.Observer;
+            if (needStageLock && !_coPilotLocksApplied)
             {
-                // Prevent KSP from executing local staging or local SAS/RCS/Gear/Lights/Brakes toggles
-                // without syncing through Pilot first
-                ControlTypes mask = ControlTypes.STAGING | ControlTypes.SAS | ControlTypes.RCS | ControlTypes.GROUP_GEARS | ControlTypes.GROUP_LIGHTS | ControlTypes.GROUP_BRAKES;
-                InputLockManager.SetControlLock(mask, CoPilotLockId);
+                InputLockManager.SetControlLock(ControlTypes.STAGING, CoPilotLockId);
                 _coPilotLocksApplied = true;
             }
-
-            if (GUIUtility.keyboardControl != 0 || FlightDriver.Pause) return;
+            else if (!needStageLock && _coPilotLocksApplied)
+            {
+                RemoveCoPilotLocks();
+            }
 
             Vessel v = FlightGlobals.ActiveVessel;
-            if (GameSettings.LAUNCH_STAGES.GetKeyDown(true))
+            string curVid = v.id.ToString();
+            if (_obsVesselId != curVid)
             {
-                SendDiscreteAction(DiscreteVesselAction.Stage, 0, false, false);
+                _obsVesselId = curVid;
+                _obsSas = v.ActionGroups[KSPActionGroup.SAS];
+                _obsRcs = v.ActionGroups[KSPActionGroup.RCS];
+                _obsGear = v.ActionGroups[KSPActionGroup.Gear];
+                _obsLight = v.ActionGroups[KSPActionGroup.Light];
+                _obsBrakes = v.ActionGroups[KSPActionGroup.Brakes];
             }
-            if (GameSettings.SAS_TOGGLE.GetKeyDown(true))
+
+            // Detect direct HUD button clicks or keybind toggles on SAS / RCS / Gear / Lights / Brakes
+            HandleHudGroupDelta(v, KSPActionGroup.SAS, DiscreteVesselAction.ToggleSAS, ref _obsSas);
+            HandleHudGroupDelta(v, KSPActionGroup.RCS, DiscreteVesselAction.ToggleRCS, ref _obsRcs);
+            HandleHudGroupDelta(v, KSPActionGroup.Gear, DiscreteVesselAction.ToggleGear, ref _obsGear);
+            HandleHudGroupDelta(v, KSPActionGroup.Light, DiscreteVesselAction.ToggleLights, ref _obsLight);
+            HandleHudGroupDelta(v, KSPActionGroup.Brakes, DiscreteVesselAction.ToggleBrakes, ref _obsBrakes);
+        }
+
+        private void HandleHudGroupDelta(Vessel v, KSPActionGroup grp, DiscreteVesselAction action, ref bool observedState)
+        {
+            bool cur = v.ActionGroups[grp];
+            if (cur == observedState) return;
+
+            if (CoPilotInputMixer.CanPerformAction(_localRole, action))
             {
-                SendDiscreteAction(DiscreteVesselAction.ToggleSAS, 0, !v.ActionGroups[KSPActionGroup.SAS], false);
+                observedState = cur;
+                _groupOverrideUntil[grp] = Time.unscaledTime + 0.45f;
+                SendDiscreteAction(action, 0, cur, false);
+                if (grp == KSPActionGroup.SAS && v.Autopilot != null)
+                {
+                    if (cur && !v.Autopilot.Enabled) try { v.Autopilot.Enable(); } catch { }
+                    else if (!cur && v.Autopilot.Enabled) try { v.Autopilot.Disable(); } catch { }
+                }
             }
-            if (GameSettings.RCS_TOGGLE.GetKeyDown(true))
+            else
             {
-                SendDiscreteAction(DiscreteVesselAction.ToggleRCS, 0, !v.ActionGroups[KSPActionGroup.RCS], false);
+                v.ActionGroups.SetGroup(grp, observedState);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_ACTION_BLOCKED", action, _localRole), 2.5f, ScreenMessageStyle.UPPER_CENTER);
             }
-            if (GameSettings.LANDING_GEAR.GetKeyDown(true))
-            {
-                SendDiscreteAction(DiscreteVesselAction.ToggleGear, 0, !v.ActionGroups[KSPActionGroup.Gear], false);
-            }
-            if (GameSettings.HEADLIGHT_TOGGLE.GetKeyDown(true))
-            {
-                SendDiscreteAction(DiscreteVesselAction.ToggleLights, 0, !v.ActionGroups[KSPActionGroup.Light], false);
-            }
-            if (GameSettings.BRAKES.GetKeyDown(true))
-            {
-                SendDiscreteAction(DiscreteVesselAction.ToggleBrakes, 0, true, false);
-            }
-            else if (GameSettings.BRAKES.GetKeyUp(true))
-            {
-                SendDiscreteAction(DiscreteVesselAction.ToggleBrakes, 0, false, false);
-            }
+        }
+
+        public void PollFallbackInputs(bool isCoPilotActive)
+        {
+            bool ranFbw = _flyByWireRanThisFrame;
+            _flyByWireRanThisFrame = false;
+            if (!isCoPilotActive || ranFbw || !_net.IsConnected || HighLogic.LoadedScene != GameScenes.FLIGHT || FlightGlobals.ActiveVessel == null)
+                return;
+            // Fallback in case KSP skipped OnFlyByWire while Vessel.IsControllable was false after switching Observer -> CoPilot
+            if (FlightInputHandler.state != null)
+                OnFlyByWire(FlightInputHandler.state);
         }
 
         public void RemoveCoPilotLocks()
@@ -129,6 +177,8 @@ namespace KSPCoop.Client
         public void SetLocalRole(CoPilotRole role)
         {
             _localRole = role;
+            if (role == CoPilotRole.Pilot || role == CoPilotRole.CoPilot)
+                RemoveCoPilotLocks();
             if (_net.IsConnected && !string.IsNullOrEmpty(_activeVesselId))
             {
                 _net.Send(PacketSerializer.FramePacket(PacketType.CoPilotRoleAssign, bw =>
@@ -165,6 +215,8 @@ namespace KSPCoop.Client
         {
             _activeVesselId = string.Empty;
             _remoteInputs.Clear();
+            _playerRoles.Clear();
+            _groupOverrideUntil.Clear();
             RemoveCoPilotLocks();
         }
 
@@ -173,6 +225,7 @@ namespace KSPCoop.Client
         /// </summary>
         public void OnFlyByWire(FlightCtrlState state)
         {
+            _flyByWireRanThisFrame = true;
             if (FlightGlobals.ActiveVessel == null || !_net.IsConnected) return;
 
             string currentVesselId = FlightGlobals.ActiveVessel.id.ToString();
@@ -280,12 +333,13 @@ namespace KSPCoop.Client
         {
             if (input.VesselId != _activeVesselId || input.PlayerId == _net.LocalPlayerId) return;
 
-            CoPilotRole role = CoPilotRole.CoPilot;
+            CoPilotRole role = _playerRoles.TryGetValue(input.PlayerId, out var r) ? r : CoPilotRole.CoPilot;
             if (_remoteInputs.TryGetValue(input.PlayerId, out var existing))
             {
                 if (input.SequenceNumber > 0 && existing.Input.SequenceNumber > 0 && input.SequenceNumber <= existing.Input.SequenceNumber)
                     return;
-                role = existing.Role;
+                if (!_playerRoles.ContainsKey(input.PlayerId))
+                    role = existing.Role;
             }
 
             _remoteInputs[input.PlayerId] = new RemoteInputEntry
@@ -303,10 +357,13 @@ namespace KSPCoop.Client
             if (playerId == _net.LocalPlayerId)
             {
                 _localRole = role;
+                if (role == CoPilotRole.Pilot || role == CoPilotRole.CoPilot)
+                    RemoveCoPilotLocks();
                 ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_ROLE_ASSIGNED", role), 3f, ScreenMessageStyle.UPPER_CENTER);
             }
             else
             {
+                _playerRoles[playerId] = role;
                 if (_remoteInputs.TryGetValue(playerId, out var existing))
                 {
                     existing.Role = role;
