@@ -972,7 +972,7 @@ namespace KSPCoop.Client
             if (!_guiVisible) return;
 
             GUI.skin = HighLogic.Skin;
-            _windowRect = GUILayout.Window(987654, _windowRect, DrawWindow, "KSP Co-op Career Multiplayer");
+            _windowRect = GUILayout.Window(987654, _windowRect, DrawWindow, "KSP Co-op Career Multiplayer", GUILayout.Width(420), GUILayout.MinHeight(540));
 
             if (TimeSync != null && TimeSync.IsVotingActive)
             {
@@ -1299,6 +1299,12 @@ namespace KSPCoop.Client
 
         private void DrawCoPilotTab()
         {
+            if (Net == null || !Net.IsConnected)
+            {
+                GUILayout.Label("Подключитесь к серверу или запустите хост, чтобы видеть корабли друзей и управлять ролью экипажа.");
+                return;
+            }
+
             GUILayout.Label("<b>Корабли других игроков:</b>");
             bool hasOtherVessel = false;
             for (int i = 0; i < _players.Count; i++)
