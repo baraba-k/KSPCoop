@@ -1115,7 +1115,7 @@ namespace KSPCoop.Client
                 Vessel v = FindVesselByGuid(guid);
                 if (v == null || v.state == Vessel.State.DEAD) continue;
 
-                // E2 Distance Guard: Load 3D mesh & plumes up to 5km (only after ActiveVessel leaves PRELAUNCH), unpack PhysX ONLY inside 1.5km!
+                // E2 Distance Guard: Load 3D mesh & engine plumes up to 50km (only after ActiveVessel leaves PRELAUNCH)
                 Vessel active = FlightGlobals.ActiveVessel;
                 double distMeters = 0.0;
                 if (!isActive)
@@ -1127,7 +1127,7 @@ namespace KSPCoop.Client
                     }
                     bool sameBody = t.Body != null && v.mainBody == active.mainBody && t.Body == active.mainBody;
                     distMeters = sameBody ? (t.GetWorldPos() - active.GetWorldPos3D()).magnitude : double.MaxValue;
-                    if (!sameBody || distMeters > 5500.0)
+                    if (!sameBody || distMeters > 52000.0)
                     {
                         if (!v.packed)
                         {
@@ -1159,18 +1159,20 @@ namespace KSPCoop.Client
                     continue;
                 }
 
-                // Ensure remote vessel within 5km visual range is loaded and visible
-                if (!v.loaded && (isActive || distMeters <= 5000.0))
+                // Ensure remote vessel within 50km visual range is loaded and visible
+                if (!v.loaded && (isActive || distMeters <= 50000.0))
                 {
                     try
                     {
+                        v.SetPosition(t.GetWorldPos());
                         v.Load();
                     }
                     catch { }
                 }
                 if (!v.loaded) continue;
 
-                bool inPhysicsBubble = isActive || distMeters <= 1500.0;
+                bool remoteIsLanded = t.Situation == "LANDED" || t.Situation == "PRELAUNCH" || t.Situation == "SPLASHED";
+                bool inPhysicsBubble = isActive || (!remoteIsLanded && distMeters <= 50000.0) || distMeters <= 2000.0;
                 if (inPhysicsBubble && v.packed)
                 {
                     v.GoOffRails();
@@ -1182,7 +1184,7 @@ namespace KSPCoop.Client
                         }
                     }
                 }
-                else if (!inPhysicsBubble && !v.packed && distMeters > 1800.0)
+                else if (!inPhysicsBubble && !v.packed && distMeters > 2200.0)
                 {
                     try { v.GoOnRails(); } catch { }
                 }
@@ -1827,24 +1829,24 @@ namespace KSPCoop.Client
             if (v == null || v.vesselRanges == null) return;
             try
             {
-                // Keep KSP's native physics bubble wide enough so remote vessels within 5km are not immediately unpacked/unloaded by KSP
-                v.vesselRanges.flying.load = 5500f;
-                v.vesselRanges.flying.unload = 6000f;
-                v.vesselRanges.flying.pack = 2500f;
-                v.vesselRanges.flying.unpack = 2000f;
+                // Load ships and engine plumes up to 50km (flying/orbital craft stay kinematic remotely so plumes render without PhysX Kraken)
+                v.vesselRanges.flying.load = 50000f;
+                v.vesselRanges.flying.unload = 52000f;
+                v.vesselRanges.flying.pack = 51000f;
+                v.vesselRanges.flying.unpack = 50000f;
 
-                v.vesselRanges.subOrbital.load = 5500f;
-                v.vesselRanges.subOrbital.unload = 6000f;
-                v.vesselRanges.subOrbital.pack = 2500f;
-                v.vesselRanges.subOrbital.unpack = 2000f;
+                v.vesselRanges.subOrbital.load = 50000f;
+                v.vesselRanges.subOrbital.unload = 52000f;
+                v.vesselRanges.subOrbital.pack = 51000f;
+                v.vesselRanges.subOrbital.unpack = 50000f;
 
-                v.vesselRanges.orbit.load = 5500f;
-                v.vesselRanges.orbit.unload = 6000f;
-                v.vesselRanges.orbit.pack = 2500f;
-                v.vesselRanges.orbit.unpack = 2000f;
+                v.vesselRanges.orbit.load = 50000f;
+                v.vesselRanges.orbit.unload = 52000f;
+                v.vesselRanges.orbit.pack = 51000f;
+                v.vesselRanges.orbit.unpack = 50000f;
 
-                v.vesselRanges.landed.load = 5500f;
-                v.vesselRanges.landed.unload = 6000f;
+                v.vesselRanges.landed.load = 50000f;
+                v.vesselRanges.landed.unload = 52000f;
                 v.vesselRanges.landed.pack = 2500f;
                 v.vesselRanges.landed.unpack = 2000f;
             }
