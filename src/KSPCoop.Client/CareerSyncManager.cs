@@ -1,0 +1,945 @@
+using System;
+using System.Collections.Generic;
+using Contracts;
+using KSPCoop.Shared;
+using UnityEngine;
+
+namespace KSPCoop.Client
+{
+    /// <summary>
+    /// Synchronizes Career Mode progression: Funds, Science, TechTree, Reputation,
+    /// Contracts, Facilities, and KerbalRoster.
+    /// </summary>
+    public class CareerSyncManager
+    {
+        private readonly CoopNetworkClient _net;
+        private bool _applyingRemote;
+        private bool _isSceneTransitioning;
+        private long _currentRevision = 1;
+        private double _lastTrackedFunds;
+        private float _lastTrackedScience;
+        private float _lastTrackedReputation;
+        private readonly Dictionary<string, float> _lastTrackedFacilities = new Dictionary<string, float>();
+        private readonly Dictionary<string, float> _pendingFacilityLevels = new Dictionary<string, float>();
+        private readonly HashSet<string> _lastTrackedTechs = new HashSet<string>();
+        private readonly Dictionary<string, string> _lastTrackedContractStates = new Dictionary<string, string>();
+        private string _lastTrackedKerbalHash = string.Empty;
+        private readonly HashSet<string> _completedMilestones = new HashSet<string>();
+
+        public long CurrentRevision => _currentRevision;
+
+        public CareerSyncManager(CoopNetworkClient net)
+        {
+            _net = net;
+        }
+
+        public void RegisterHooks()
+        {
+            GameEvents.OnFundsChanged.Add(OnFundsChanged);
+            GameEvents.OnScienceChanged.Add(OnScienceChanged);
+            GameEvents.OnTechnologyResearched.Add(OnTechnologyResearched);
+            GameEvents.OnReputationChanged.Add(OnReputationChanged);
+            GameEvents.Contract.onAccepted.Add(OnContractAccepted);
+            GameEvents.Contract.onCompleted.Add(OnContractCompleted);
+            GameEvents.Contract.onFailed.Add(OnContractFailed);
+            GameEvents.Contract.onCancelled.Add(OnContractCancelled);
+            GameEvents.OnKSCFacilityUpgraded.Add(OnFacilityUpgraded);
+            GameEvents.onKerbalAdded.Add(OnKerbalChanged);
+            GameEvents.onKerbalRemoved.Add(OnKerbalChanged);
+            GameEvents.onKerbalStatusChanged.Add(OnKerbalStatusChanged);
+            GameEvents.onKerbalTypeChanged.Add(OnKerbalTypeChanged);
+            GameEvents.onKerbalLevelUp.Add(OnKerbalChanged);
+            GameEvents.onGameSceneLoadRequested.Add(OnSceneLoadRequested);
+            GameEvents.onLevelWasLoadedGUIReady.Add(OnLevelLoaded);
+            GameEvents.OnProgressComplete.Add(OnProgressComplete);
+
+            RefreshTrackedBaselines();
+        }
+
+        public void UnregisterHooks()
+        {
+            GameEvents.OnFundsChanged.Remove(OnFundsChanged);
+            GameEvents.OnScienceChanged.Remove(OnScienceChanged);
+            GameEvents.OnTechnologyResearched.Remove(OnTechnologyResearched);
+            GameEvents.OnReputationChanged.Remove(OnReputationChanged);
+            GameEvents.Contract.onAccepted.Remove(OnContractAccepted);
+            GameEvents.Contract.onCompleted.Remove(OnContractCompleted);
+            GameEvents.Contract.onFailed.Remove(OnContractFailed);
+            GameEvents.Contract.onCancelled.Remove(OnContractCancelled);
+            GameEvents.OnKSCFacilityUpgraded.Remove(OnFacilityUpgraded);
+            GameEvents.onKerbalAdded.Remove(OnKerbalChanged);
+            GameEvents.onKerbalRemoved.Remove(OnKerbalChanged);
+            GameEvents.onKerbalStatusChanged.Remove(OnKerbalStatusChanged);
+            GameEvents.onKerbalTypeChanged.Remove(OnKerbalTypeChanged);
+            GameEvents.onKerbalLevelUp.Remove(OnKerbalChanged);
+            GameEvents.onGameSceneLoadRequested.Remove(OnSceneLoadRequested);
+            GameEvents.onLevelWasLoadedGUIReady.Remove(OnLevelLoaded);
+            GameEvents.OnProgressComplete.Remove(OnProgressComplete);
+        }
+
+        private void OnSceneLoadRequested(GameScenes scene)
+        {
+            _isSceneTransitioning = true;
+        }
+
+        private void OnLevelLoaded(GameScenes scene)
+        {
+            _isSceneTransitioning = false;
+            RefreshTrackedBaselines();
+        }
+
+        public void RefreshTrackedBaselines()
+        {
+            if (Funding.Instance != null) _lastTrackedFunds = Funding.Instance.Funds;
+            if (ResearchAndDevelopment.Instance != null) _lastTrackedScience = ResearchAndDevelopment.Instance.Science;
+            if (Reputation.Instance != null) _lastTrackedReputation = Reputation.Instance.reputation;
+
+            if (ScenarioUpgradeableFacilities.protoUpgradeables != null)
+            {
+                if (_pendingFacilityLevels.Count > 0)
+                {
+                    _applyingRemote = true;
+                    try
+                    {
+                        var pending = new Dictionary<string, float>(_pendingFacilityLevels);
+                        _pendingFacilityLevels.Clear();
+                        foreach (var kv in pending)
+                            ApplyFacilityLevelLocally(kv.Key, kv.Value);
+                    }
+                    finally { _applyingRemote = false; }
+                }
+
+                foreach (var kv in ScenarioUpgradeableFacilities.protoUpgradeables)
+                {
+                    if (kv.Value != null)
+                        _lastTrackedFacilities[kv.Key] = kv.Value.GetLevel();
+                }
+            }
+
+            ProcessPendingTechUnlocks();
+
+            _lastTrackedTechs.Clear();
+            foreach (string tId in CollectUnlockedTechIds())
+                _lastTrackedTechs.Add(tId);
+
+            _lastTrackedContractStates.Clear();
+            if (ContractSystem.Instance?.Contracts != null)
+            {
+                foreach (Contract c in ContractSystem.Instance.Contracts)
+                {
+                    if (c != null)
+                        _lastTrackedContractStates[c.ContractGuid.ToString()] = c.ContractState.ToString();
+                }
+            }
+
+            _lastTrackedKerbalHash = ComputeKerbalRosterHash(CaptureKerbalRecords());
+        }
+
+        private static List<string> CollectUnlockedTechIds()
+        {
+            var ids = new List<string>();
+            var seen = new HashSet<string>();
+            if (ResearchAndDevelopment.Instance != null)
+            {
+                try
+                {
+                    var fi = typeof(ResearchAndDevelopment).GetField("protoTechNodes", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+                    if (fi != null && fi.GetValue(ResearchAndDevelopment.Instance) is Dictionary<string, ProtoTechNode> dict)
+                    {
+                        foreach (var kv in dict)
+                        {
+                            if (kv.Value != null && kv.Value.state == RDTech.State.Available && seen.Add(kv.Key))
+                                ids.Add(kv.Key);
+                        }
+                    }
+                }
+                catch { }
+
+                if (AssetBase.RnDTechTree != null)
+                {
+                    foreach (var proto in AssetBase.RnDTechTree.GetTreeTechs())
+                    {
+                        if (proto != null && ResearchAndDevelopment.GetTechnologyState(proto.techID) == RDTech.State.Available && seen.Add(proto.techID))
+                            ids.Add(proto.techID);
+                    }
+                }
+            }
+            return ids;
+        }
+
+        private static string ComputeKerbalRosterHash(List<KerbalRecord> list)
+        {
+            if (list == null || list.Count == 0) return string.Empty;
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < list.Count; i++)
+            {
+                var k = list[i];
+                sb.Append(k.Name).Append('|').Append(k.Trait).Append('|').Append(k.RosterStatus).Append('|').Append(k.Experience).Append(';');
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Polls career state every ~1s so Alt+F12 debug cheats (Research All Techs, +Funds, +Science,
+        /// +Reputation, Upgrade Facilities, Complete Contracts, Crew Cheats) sync cleanly across all players.
+        /// </summary>
+        public void PollForDirectOrCheatChanges()
+        {
+            if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected) return;
+
+            if (Funding.Instance != null)
+            {
+                double curFunds = Funding.Instance.Funds;
+                double diff = curFunds - _lastTrackedFunds;
+                if (Math.Abs(diff) > 0.01)
+                {
+                    _lastTrackedFunds = curFunds;
+                    _net.Send(PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
+                    {
+                        BaseRevision = _currentRevision,
+                        DeltaType = CareerDeltaType.FundsChanged,
+                        NumericDelta = diff
+                    }));
+                }
+            }
+
+            if (ResearchAndDevelopment.Instance != null)
+            {
+                float curSci = ResearchAndDevelopment.Instance.Science;
+                float sDiff = curSci - _lastTrackedScience;
+                if (Math.Abs(sDiff) > 0.001f)
+                {
+                    _lastTrackedScience = curSci;
+                    _net.Send(PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
+                    {
+                        BaseRevision = _currentRevision,
+                        DeltaType = CareerDeltaType.ScienceChanged,
+                        NumericDelta = sDiff
+                    }));
+                }
+
+                List<string> unlocked = CollectUnlockedTechIds();
+                for (int i = 0; i < unlocked.Count; i++)
+                {
+                    string techId = unlocked[i];
+                    if (_lastTrackedTechs.Add(techId))
+                    {
+                        _net.Send(PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
+                        {
+                            BaseRevision = _currentRevision,
+                            DeltaType = CareerDeltaType.TechResearched,
+                            StringKey = techId
+                        }));
+                    }
+                }
+            }
+
+            if (Reputation.Instance != null)
+            {
+                float curRep = Reputation.Instance.reputation;
+                float rDiff = curRep - _lastTrackedReputation;
+                if (Math.Abs(rDiff) > 0.001f)
+                {
+                    _lastTrackedReputation = curRep;
+                    _net.Send(PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
+                    {
+                        BaseRevision = _currentRevision,
+                        DeltaType = CareerDeltaType.ReputationChanged,
+                        NumericDelta = rDiff
+                    }));
+                }
+            }
+
+            if (ScenarioUpgradeableFacilities.protoUpgradeables != null)
+            {
+                foreach (var kv in ScenarioUpgradeableFacilities.protoUpgradeables)
+                {
+                    if (kv.Value == null) continue;
+                    float curLvl = kv.Value.GetLevel();
+                    if (_lastTrackedFacilities.TryGetValue(kv.Key, out float prevLvl) && Math.Abs(curLvl - prevLvl) >= 0.01f)
+                    {
+                        _lastTrackedFacilities[kv.Key] = curLvl;
+                        _net.Send(PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
+                        {
+                            BaseRevision = _currentRevision,
+                            DeltaType = CareerDeltaType.FacilityUpgraded,
+                            StringKey = kv.Key,
+                            NumericDelta = curLvl
+                        }));
+                    }
+                }
+            }
+
+            if (ContractSystem.Instance?.Contracts != null)
+            {
+                foreach (Contract c in ContractSystem.Instance.Contracts)
+                {
+                    if (c == null) continue;
+                    string cid = c.ContractGuid.ToString();
+                    string st = c.ContractState.ToString();
+                    if (!_lastTrackedContractStates.TryGetValue(cid, out string prevSt) || prevSt != st)
+                    {
+                        _lastTrackedContractStates[cid] = st;
+                        if (c.ContractState == Contract.State.Active)
+                            SendContractDelta(c, CareerDeltaType.ContractAccepted);
+                        else if (c.ContractState == Contract.State.Completed)
+                            SendContractDelta(c, CareerDeltaType.ContractCompleted);
+                        else if (c.ContractState == Contract.State.Failed || c.ContractState == Contract.State.Cancelled)
+                            SendContractDelta(c, CareerDeltaType.ContractFailedOrCancelled);
+                    }
+                }
+            }
+
+            string kHash = ComputeKerbalRosterHash(CaptureKerbalRecords());
+            if (!string.Equals(kHash, _lastTrackedKerbalHash, StringComparison.Ordinal))
+            {
+                _lastTrackedKerbalHash = kHash;
+                BroadcastKerbalRoster();
+            }
+        }
+
+        private readonly HashSet<string> _pendingTechUnlocks = new HashSet<string>();
+
+        public void ProcessPendingTechUnlocks()
+        {
+            if (ResearchAndDevelopment.Instance == null || _pendingTechUnlocks.Count == 0) return;
+            var toProcess = new List<string>(_pendingTechUnlocks);
+            _pendingTechUnlocks.Clear();
+            foreach (var t in toProcess)
+            {
+                UnlockTechLocally(t);
+            }
+        }
+
+        public CareerStateSnapshot CaptureLocalSnapshot()
+        {
+            var snap = new CareerStateSnapshot
+            {
+                Revision = _currentRevision,
+                Funds = Funding.Instance != null ? Funding.Instance.Funds : 0,
+                Science = ResearchAndDevelopment.Instance != null ? ResearchAndDevelopment.Instance.Science : 0,
+                Reputation = Reputation.Instance != null ? Reputation.Instance.reputation : 0
+            };
+
+            if (ResearchAndDevelopment.Instance != null)
+            {
+                try
+                {
+                    var fi = typeof(ResearchAndDevelopment).GetField("protoTechNodes", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+                    if (fi != null && fi.GetValue(ResearchAndDevelopment.Instance) is Dictionary<string, ProtoTechNode> dict)
+                    {
+                        foreach (var kv in dict)
+                        {
+                            if (kv.Value != null && kv.Value.state == RDTech.State.Available)
+                                snap.UnlockedTechIds.Add(kv.Key);
+                        }
+                    }
+                }
+                catch { }
+
+                if (AssetBase.RnDTechTree != null)
+                {
+                    foreach (var proto in AssetBase.RnDTechTree.GetTreeTechs())
+                    {
+                        if (ResearchAndDevelopment.GetTechnologyState(proto.techID) == RDTech.State.Available)
+                            snap.UnlockedTechIds.Add(proto.techID);
+                    }
+                }
+            }
+
+            if (ScenarioUpgradeableFacilities.protoUpgradeables != null)
+            {
+                foreach (var kv in ScenarioUpgradeableFacilities.protoUpgradeables)
+                {
+                    snap.FacilityLevels[kv.Key] = kv.Value.GetLevel();
+                }
+            }
+
+            if (ContractSystem.Instance != null)
+            {
+                foreach (Contract c in ContractSystem.Instance.Contracts)
+                {
+                    if (c == null) continue;
+                    var node = new ConfigNode("CONTRACT");
+                    c.Save(node);
+                    snap.Contracts.Add(new ContractRecord
+                    {
+                        ContractId = c.ContractGuid.ToString(),
+                        Title = c.Title ?? c.ContractGuid.ToString(),
+                        State = c.ContractState.ToString(),
+                        SerializedNode = node.ToString()
+                    });
+                }
+            }
+
+            snap.Kerbals = CaptureKerbalRecords();
+            foreach (string m in _completedMilestones)
+                snap.CompletedMilestones.Add(m);
+            return snap;
+        }
+
+        private List<KerbalRecord> CaptureKerbalRecords()
+        {
+            var list = new List<KerbalRecord>();
+            if (HighLogic.CurrentGame?.CrewRoster != null)
+            {
+                foreach (ProtoCrewMember pcm in HighLogic.CurrentGame.CrewRoster.Crew)
+                {
+                    var logNode = new ConfigNode("CAREER_LOG");
+                    pcm.careerLog?.Save(logNode);
+                    list.Add(new KerbalRecord
+                    {
+                        Name = pcm.name,
+                        Trait = pcm.trait,
+                        Gender = pcm.gender.ToString(),
+                        RosterStatus = pcm.rosterStatus.ToString(),
+                        Experience = pcm.experienceLevel,
+                        Courage = pcm.courage,
+                        Stupidity = pcm.stupidity,
+                        IsVeteran = pcm.veteran,
+                        FlightLogNode = logNode.ToString()
+                    });
+                }
+            }
+            return list;
+        }
+
+        public void ApplyRemoteSnapshot(CareerStateSnapshot snap)
+        {
+            _applyingRemote = true;
+            try
+            {
+                _currentRevision = snap.Revision;
+
+                if (Funding.Instance != null)
+                {
+                    double diff = snap.Funds - Funding.Instance.Funds;
+                    if (Math.Abs(diff) > 0.001)
+                        Funding.Instance.AddFunds(diff, TransactionReasons.None);
+                    _lastTrackedFunds = Funding.Instance.Funds;
+                }
+
+                if (ResearchAndDevelopment.Instance != null)
+                {
+                    float sciDiff = snap.Science - ResearchAndDevelopment.Instance.Science;
+                    if (Math.Abs(sciDiff) > 0.001f)
+                        ResearchAndDevelopment.Instance.AddScience(sciDiff, TransactionReasons.None);
+                    _lastTrackedScience = ResearchAndDevelopment.Instance.Science;
+
+                    foreach (string techId in snap.UnlockedTechIds)
+                    {
+                        UnlockTechLocally(techId);
+                    }
+                }
+
+                if (Reputation.Instance != null)
+                {
+                    float repDiff = snap.Reputation - Reputation.Instance.reputation;
+                    if (Math.Abs(repDiff) > 0.001f)
+                        Reputation.Instance.AddReputation(repDiff, TransactionReasons.None);
+                    _lastTrackedReputation = Reputation.Instance.reputation;
+                }
+
+                foreach (var kv in snap.FacilityLevels)
+                {
+                    ApplyFacilityLevelLocally(kv.Key, kv.Value);
+                }
+
+                foreach (var cr in snap.Contracts)
+                {
+                    ApplyContractRecordLocally(cr);
+                }
+
+                if (snap.Kerbals != null && snap.Kerbals.Count > 0)
+                {
+                    ApplyKerbalRosterLocally(snap.Kerbals);
+                }
+
+                if (snap.CompletedMilestones != null)
+                {
+                    foreach (string m in snap.CompletedMilestones)
+                        _completedMilestones.Add(m);
+                }
+
+                ScreenMessages.PostScreenMessage(
+                    $"[Co-op] Career synced (Rev {_currentRevision}: {snap.Funds:N0} Funds, {snap.Science:N1} Sci)",
+                    3f, ScreenMessageStyle.UPPER_CENTER);
+            }
+            finally
+            {
+                _applyingRemote = false;
+                RefreshTrackedBaselines();
+            }
+        }
+
+        public void ApplyRemoteDelta(CareerDeltaPacket delta)
+        {
+            _applyingRemote = true;
+            try
+            {
+                _currentRevision = delta.NewRevision;
+                if (delta.SourcePlayerId == _net.LocalPlayerId) return;
+
+                switch (delta.DeltaType)
+                {
+                    case CareerDeltaType.FundsChanged:
+                        if (Funding.Instance != null)
+                        {
+                            Funding.Instance.AddFunds(delta.NumericDelta, TransactionReasons.None);
+                            _lastTrackedFunds = Funding.Instance.Funds;
+                        }
+                        break;
+
+                    case CareerDeltaType.ScienceChanged:
+                        if (ResearchAndDevelopment.Instance != null)
+                        {
+                            ResearchAndDevelopment.Instance.AddScience((float)delta.NumericDelta, TransactionReasons.None);
+                            _lastTrackedScience = ResearchAndDevelopment.Instance.Science;
+                        }
+                        break;
+
+                    case CareerDeltaType.ReputationChanged:
+                        if (Reputation.Instance != null)
+                        {
+                            Reputation.Instance.AddReputation((float)delta.NumericDelta, TransactionReasons.None);
+                            _lastTrackedReputation = Reputation.Instance.reputation;
+                        }
+                        break;
+
+                    case CareerDeltaType.TechResearched:
+                        if (!string.IsNullOrEmpty(delta.StringKey))
+                        {
+                            UnlockTechLocally(delta.StringKey);
+                            ScreenMessages.PostScreenMessage($"[Co-op] Partner unlocked tech: {delta.StringKey}", 4f, ScreenMessageStyle.UPPER_CENTER);
+                        }
+                        break;
+
+                    case CareerDeltaType.FacilityUpgraded:
+                        if (!string.IsNullOrEmpty(delta.StringKey))
+                        {
+                            ApplyFacilityLevelLocally(delta.StringKey, (float)delta.NumericDelta);
+                            ScreenMessages.PostScreenMessage($"[Co-op] Facility upgraded: {delta.StringKey}", 3.5f, ScreenMessageStyle.UPPER_CENTER);
+                        }
+                        break;
+
+                    case CareerDeltaType.ContractAccepted:
+                    case CareerDeltaType.ContractCompleted:
+                    case CareerDeltaType.ContractFailedOrCancelled:
+                        string newSt = delta.DeltaType == CareerDeltaType.ContractAccepted ? "Active"
+                            : delta.DeltaType == CareerDeltaType.ContractCompleted ? "Completed"
+                            : "Failed";
+                        ApplyContractRecordLocally(new ContractRecord
+                        {
+                            ContractId = delta.StringKey,
+                            State = newSt,
+                            SerializedNode = delta.StringPayload
+                        });
+                        if (!string.IsNullOrEmpty(delta.StringKey))
+                            _lastTrackedContractStates[delta.StringKey] = newSt;
+                        break;
+
+                    case CareerDeltaType.Milestone:
+                        if (!string.IsNullOrEmpty(delta.StringKey) && _completedMilestones.Add(delta.StringKey))
+                        {
+                            ScreenMessages.PostScreenMessage($"[Co-op] Достижение: {delta.StringKey}", 3.5f, ScreenMessageStyle.UPPER_CENTER);
+                        }
+                        break;
+                }
+            }
+            finally
+            {
+                _applyingRemote = false;
+            }
+        }
+
+        public void ApplyRemoteKerbalRoster(List<KerbalRecord> kerbals)
+        {
+            _applyingRemote = true;
+            try
+            {
+                ApplyKerbalRosterLocally(kerbals);
+                _lastTrackedKerbalHash = ComputeKerbalRosterHash(CaptureKerbalRecords());
+            }
+            finally
+            {
+                _applyingRemote = false;
+            }
+        }
+
+        private void UnlockTechLocally(string techId)
+        {
+            if (string.IsNullOrEmpty(techId)) return;
+            if (ResearchAndDevelopment.Instance == null)
+            {
+                _pendingTechUnlocks.Add(techId);
+                return;
+            }
+
+            ProtoTechNode node = ResearchAndDevelopment.Instance.GetTechState(techId);
+            if (node == null)
+            {
+                node = new ProtoTechNode
+                {
+                    techID = techId,
+                    state = RDTech.State.Available,
+                    scienceCost = 0,
+                    partsPurchased = new List<AvailablePart>()
+                };
+            }
+            else
+            {
+                node.state = RDTech.State.Available;
+                if (node.partsPurchased == null)
+                    node.partsPurchased = new List<AvailablePart>();
+            }
+
+            // Unlock and mark all parts belonging to this tech node purchased so they appear in VAB/SPH building editor!
+            if (PartLoader.LoadedPartsList != null)
+            {
+                for (int i = 0; i < PartLoader.LoadedPartsList.Count; i++)
+                {
+                    AvailablePart ap = PartLoader.LoadedPartsList[i];
+                    if (ap != null && string.Equals(ap.TechRequired, techId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!node.partsPurchased.Contains(ap))
+                        {
+                            node.partsPurchased.Add(ap);
+                            try { GameEvents.OnPartPurchased.Fire(ap); } catch { }
+                        }
+                    }
+                }
+            }
+
+            ResearchAndDevelopment.Instance.SetTechState(techId, node);
+            try
+            {
+                ResearchAndDevelopment.RefreshTechTreeUI();
+            }
+            catch { }
+
+            if (KSP.UI.Screens.RDController.Instance != null && KSP.UI.Screens.RDController.Instance.nodes != null)
+            {
+                var rdNode = KSP.UI.Screens.RDController.Instance.nodes.Find(n => n != null && n.tech != null && n.tech.techID == techId);
+                if (rdNode != null && rdNode.tech != null)
+                {
+                    GameEvents.OnTechnologyResearched.Fire(new GameEvents.HostTargetAction<RDTech, RDTech.OperationResult>(rdNode.tech, RDTech.OperationResult.Successful));
+                }
+            }
+
+            _lastTrackedTechs.Add(techId);
+
+            // Refresh building editor catalog if currently inside VAB or SPH
+            if (HighLogic.LoadedSceneIsEditor && KSP.UI.Screens.EditorPanels.Instance != null)
+            {
+                try { KSP.UI.Screens.EditorPanels.Instance.updatePartsListMode(); } catch { }
+            }
+        }
+
+        private void ApplyFacilityLevelLocally(string facilityId, float normLevel)
+        {
+            if (string.IsNullOrEmpty(facilityId)) return;
+            _lastTrackedFacilities[facilityId] = normLevel;
+
+            if (ScenarioUpgradeableFacilities.protoUpgradeables == null)
+            {
+                _pendingFacilityLevels[facilityId] = normLevel;
+                return;
+            }
+            if (ScenarioUpgradeableFacilities.protoUpgradeables.TryGetValue(facilityId, out var proto))
+            {
+                if (proto.facilityRefs != null && proto.facilityRefs.Count > 0)
+                {
+                    foreach (var fac in proto.facilityRefs)
+                    {
+                        if (fac != null)
+                        {
+                            fac.setNormLevel(normLevel);
+                            int intLevel = Mathf.RoundToInt(normLevel * fac.MaxLevel);
+                            fac.SetLevel(intLevel);
+                            GameEvents.OnKSCFacilityUpgraded.Fire(fac, intLevel);
+                        }
+                    }
+                }
+                else
+                {
+                    _pendingFacilityLevels[facilityId] = normLevel;
+                }
+                if (proto.configNode != null)
+                {
+                    proto.configNode.SetValue("lvl", normLevel.ToString("F2", System.Globalization.CultureInfo.InvariantCulture), true);
+                }
+            }
+            else
+            {
+                _pendingFacilityLevels[facilityId] = normLevel;
+            }
+        }
+
+        private void ApplyContractRecordLocally(ContractRecord cr)
+        {
+            if (ContractSystem.Instance == null || cr == null || string.IsNullOrEmpty(cr.ContractId)) return;
+
+            Contract existing = null;
+            foreach (var c in ContractSystem.Instance.Contracts)
+            {
+                if (c != null && c.ContractGuid.ToString() == cr.ContractId)
+                {
+                    existing = c;
+                    break;
+                }
+            }
+
+            if (existing != null)
+            {
+                if (cr.State == "Active" && existing.ContractState == Contract.State.Offered)
+                    existing.Accept();
+                else if (cr.State == "Completed" && existing.ContractState != Contract.State.Completed)
+                    existing.Complete();
+                else if ((cr.State == "Failed" || cr.State == "Cancelled") && existing.ContractState == Contract.State.Active)
+                    existing.Fail();
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(cr.SerializedNode))
+            {
+                try
+                {
+                    ConfigNode parsed = ConfigNode.Parse(cr.SerializedNode);
+                    ConfigNode contractNode = parsed?.GetNode("CONTRACT") ?? parsed;
+                    if (contractNode != null)
+                    {
+                        string typeName = contractNode.GetValue("type");
+                        Type contractType = ContractSystem.GetContractType(typeName);
+                        if (contractType != null)
+                        {
+                            var loaded = (Contract)Activator.CreateInstance(contractType);
+                            Contract.Load(loaded, contractNode);
+                            ContractSystem.Instance.Contracts.Add(loaded);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[KSPCoop] Failed to reconstruct remote contract {cr.ContractId}: {ex.Message}");
+                }
+            }
+        }
+
+        private void ApplyKerbalRosterLocally(List<KerbalRecord> remoteKerbals)
+        {
+            KerbalRoster roster = HighLogic.CurrentGame?.CrewRoster;
+            if (roster == null) return;
+
+            foreach (var kr in remoteKerbals)
+            {
+                if (string.IsNullOrEmpty(kr.Name)) continue;
+
+                ProtoCrewMember pcm = roster[kr.Name];
+                if (pcm == null)
+                {
+                    pcm = roster.GetNewKerbal(ProtoCrewMember.KerbalType.Crew);
+                    pcm.ChangeName(kr.Name);
+                }
+
+                KerbalRoster.SetExperienceTrait(pcm, string.IsNullOrEmpty(kr.Trait) ? "Pilot" : kr.Trait);
+                if (Enum.TryParse(kr.RosterStatus, out ProtoCrewMember.RosterStatus status))
+                {
+                    // Never demote a living locally assigned kerbal (flying active craft) to Available,
+                    // but DO enforce Dead status if kerbal died on the server!
+                    if (pcm.rosterStatus == ProtoCrewMember.RosterStatus.Assigned && status == ProtoCrewMember.RosterStatus.Available)
+                    {
+                        // keep Assigned to preserve pilot seat and SAS controls
+                    }
+                    else
+                    {
+                        pcm.rosterStatus = status;
+                    }
+                }
+                if (Enum.TryParse(kr.Gender, out ProtoCrewMember.Gender gender))
+                    pcm.gender = gender;
+                pcm.courage = kr.Courage;
+                pcm.stupidity = kr.Stupidity;
+                pcm.veteran = kr.IsVeteran;
+            }
+        }
+
+        public void SendChecksumVerification()
+        {
+            if (!_net.IsConnected) return;
+            var snap = CaptureLocalSnapshot();
+            string hash = snap.ComputeChecksum();
+            _net.Send(PacketSerializer.FramePacket(PacketType.CareerChecksum, bw =>
+            {
+                bw.Write(_currentRevision);
+                PacketSerializer.WriteString(bw, hash);
+            }));
+        }
+
+        // --- KSP GameEvents Handlers ---
+
+        private void OnFundsChanged(double newTotal, TransactionReasons reason)
+        {
+            if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected || reason == TransactionReasons.None)
+            {
+                _lastTrackedFunds = newTotal;
+                return;
+            }
+
+            // Anti-dupe guard: block recovery funds if local player is co-piloting or not authority owner of active craft
+            if (reason == TransactionReasons.VesselRecovery)
+            {
+                var vs = CoopModMain.Instance?.VesselSync;
+                Vessel active = FlightGlobals.ActiveVessel;
+                if (vs != null && active != null)
+                {
+                    string vid = active.id.ToString();
+                    if (vs.IsActingAsCoPilotOn(vid) || !vs.HasAuthority(vid))
+                    {
+                        // Revert local funds back to previous tracked value
+                        _applyingRemote = true;
+                        try
+                        {
+                            if (Funding.Instance != null)
+                            {
+                                Funding.Instance.AddFunds(_lastTrackedFunds - newTotal, TransactionReasons.None);
+                            }
+                        }
+                        finally
+                        {
+                            _applyingRemote = false;
+                        }
+                        return;
+                    }
+                }
+            }
+
+            double delta = newTotal - _lastTrackedFunds;
+            _lastTrackedFunds = newTotal;
+            if (Math.Abs(delta) < 0.01) return;
+
+            _net.Send(PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
+            {
+                BaseRevision = _currentRevision,
+                DeltaType = CareerDeltaType.FundsChanged,
+                NumericDelta = delta
+            }));
+        }
+
+        private void OnScienceChanged(float newTotal, TransactionReasons reason)
+        {
+            if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected || reason == TransactionReasons.None)
+            {
+                _lastTrackedScience = newTotal;
+                return;
+            }
+            float delta = newTotal - _lastTrackedScience;
+            _lastTrackedScience = newTotal;
+            if (Math.Abs(delta) < 0.001f) return;
+
+            _net.Send(PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
+            {
+                BaseRevision = _currentRevision,
+                DeltaType = CareerDeltaType.ScienceChanged,
+                NumericDelta = delta
+            }));
+        }
+
+        private void OnReputationChanged(float newTotal, TransactionReasons reason)
+        {
+            if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected || reason == TransactionReasons.None)
+            {
+                _lastTrackedReputation = newTotal;
+                return;
+            }
+            float delta = newTotal - _lastTrackedReputation;
+            _lastTrackedReputation = newTotal;
+            if (Math.Abs(delta) < 0.001f) return;
+
+            _net.Send(PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
+            {
+                BaseRevision = _currentRevision,
+                DeltaType = CareerDeltaType.ReputationChanged,
+                NumericDelta = delta
+            }));
+        }
+
+        private void OnTechnologyResearched(GameEvents.HostTargetAction<RDTech, RDTech.OperationResult> data)
+        {
+            if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected) return;
+            if (data.target != RDTech.OperationResult.Successful) return;
+
+            _net.Send(PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
+            {
+                BaseRevision = _currentRevision,
+                DeltaType = CareerDeltaType.TechResearched,
+                StringKey = data.host.techID
+            }));
+        }
+
+        private void OnContractAccepted(Contract c) => SendContractDelta(c, CareerDeltaType.ContractAccepted);
+        private void OnContractCompleted(Contract c) => SendContractDelta(c, CareerDeltaType.ContractCompleted);
+        private void OnContractFailed(Contract c) => SendContractDelta(c, CareerDeltaType.ContractFailedOrCancelled);
+        private void OnContractCancelled(Contract c) => SendContractDelta(c, CareerDeltaType.ContractFailedOrCancelled);
+
+        private void SendContractDelta(Contract c, CareerDeltaType type)
+        {
+            if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected || c == null) return;
+            var node = new ConfigNode("CONTRACT");
+            c.Save(node);
+            _net.Send(PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
+            {
+                BaseRevision = _currentRevision,
+                DeltaType = type,
+                StringKey = c.ContractGuid.ToString(),
+                StringPayload = node.ToString()
+            }));
+        }
+
+        private void OnFacilityUpgraded(Upgradeables.UpgradeableFacility facility, int level)
+        {
+            if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected || facility == null) return;
+
+            float newNorm = facility.GetNormLevel();
+            if (_lastTrackedFacilities.TryGetValue(facility.id, out float prevNorm) && Math.Abs(prevNorm - newNorm) < 0.01f)
+            {
+                return;
+            }
+            _lastTrackedFacilities[facility.id] = newNorm;
+
+            _net.Send(PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
+            {
+                BaseRevision = _currentRevision,
+                DeltaType = CareerDeltaType.FacilityUpgraded,
+                StringKey = facility.id,
+                NumericDelta = newNorm
+            }));
+        }
+
+        private void OnKerbalChanged(ProtoCrewMember pcm) => BroadcastKerbalRoster();
+        private void OnKerbalStatusChanged(ProtoCrewMember pcm, ProtoCrewMember.RosterStatus prev, ProtoCrewMember.RosterStatus next) => BroadcastKerbalRoster();
+        private void OnKerbalTypeChanged(ProtoCrewMember pcm, ProtoCrewMember.KerbalType prev, ProtoCrewMember.KerbalType next) => BroadcastKerbalRoster();
+
+        private void BroadcastKerbalRoster()
+        {
+            if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected) return;
+            _net.Send(PacketSerializer.SerializeKerbalRoster(CaptureKerbalRecords()));
+        }
+
+        private void OnProgressComplete(ProgressNode node)
+        {
+            if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected || node == null || string.IsNullOrEmpty(node.Id))
+                return;
+
+            if (_completedMilestones.Add(node.Id))
+            {
+                _net.Send(PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
+                {
+                    BaseRevision = _currentRevision,
+                    DeltaType = CareerDeltaType.Milestone,
+                    Reason = CareerTransactionReason.Milestone,
+                    StringKey = node.Id
+                }));
+            }
+        }
+    }
+}

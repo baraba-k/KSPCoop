@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>KSPCoop.Tests</AssemblyName>
+    <RootNamespace>KSPCoop.Tests</RootNamespace>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\KSPCoop.Shared\KSPCoop.Shared.csproj" />
+    <ProjectReference Include="..\KSPCoop.Server\KSPCoop.Server.csproj" />
+  </ItemGroup>
+</Project>

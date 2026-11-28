@@ -1,0 +1,1399 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using UnityEngine;
+using KSPCoop.Shared;
+
+[assembly: KSPAssembly("KSPCoop.Client", 1, 0)]
+
+namespace KSPCoop.Client
+{
+    [KSPAddon(KSPAddon.Startup.EveryScene, false)]
+    public class CoopModMain : MonoBehaviour
+    {
+        public static CoopModMain Instance { get; private set; }
+
+        // Embedded Server (when local player hosts inside KSP, Minecraft-style)
+        public CoopServer EmbeddedServer { get; private set; }
+        public bool IsHosting => EmbeddedServer != null && EmbeddedServer.IsRunning;
+
+        // Core Client Subsystems
+        public CoopNetworkClient Net { get; private set; }
+        public CareerSyncManager CareerSync { get; private set; }
+        public VesselSyncManager VesselSync { get; private set; }
+        public CoPilotInputManager CoPilotInput { get; private set; }
+        public TimeSyncManager TimeSync { get; private set; }
+
+        // UI State
+        private bool _guiVisible = true;
+        private Rect _windowRect = new Rect(40, 100, 400, 540);
+        private int _selectedTab = 0;
+        private readonly string[] _tabTitles = { "Сеть", "Карьера", "Экипаж", "Мир" };
+
+        // Host vs Join sub-mode (0 = Host / Создать сервер, 1 = Join / Подключиться)
+        private int _networkMode = 0;
+        private readonly string[] _networkModeTitles = { "Создать сервер", "Подключиться" };
+
+        // Settings persistence & foolproof lock
+        private readonly CoopSettings _settings = new CoopSettings();
+        private bool _isInputLocked = false;
+        private const string LockId = "KSPCoop_GUI_Lock";
+        private Guid _hookedVesselId = Guid.Empty;
+
+        // Host settings
+        private string _hostBindIp = "0.0.0.0";
+        private string _hostPort = "25565";
+        private string _hostPassword = "";
+        private List<string> _localIps = new List<string>();
+
+        // Join settings
+        private string _joinIp = "127.0.0.1";
+        private string _joinPort = "25565";
+        private string _joinPassword = "";
+
+        private string _playerName = "Jebediah";
+        private string _statusMessage = "Не подключено";
+        public static CoopUpdater Updater { get; private set; }
+        private static bool _updateCheckedThisSession;
+
+        // Tracking scene/vessel changes & periodic checksums
+        private GameScenes _lastSentScene = GameScenes.MAINMENU;
+        private string _lastSentVesselId = string.Empty;
+        private float _checksumTimer = 0f;
+        private float _cheatPollTimer = 0f;
+        private string _editorLaunchBlockedBy = string.Empty;
+        private string _lastFlightCoPilotVesselId = string.Empty;
+
+        // Buffered state received while client is in MainMenu / transitioning into SpaceCenter
+        private CareerStateSnapshot _pendingCareerSnapshot;
+        private readonly List<VesselProtoPacket> _pendingProtoVessels = new List<VesselProtoPacket>();
+        private double? _pendingUtc;
+        private int _pendingWarpIndex = 0;
+        private bool _pendingWarpIsPhysics = false;
+        private float _pendingQuickloadFocusAt = -1f;
+        private string _pendingQuickloadVesselId = string.Empty;
+        private bool _transitioningToCareer = false;
+        private bool _hostNeedsInitialSeed = false;
+
+        // Cached players in session
+        private List<PlayerInfo> _players = new List<PlayerInfo>();
+        private string _localDlcInfo = string.Empty;
+        private string _compatWarning = string.Empty;
+        private float _lastLowFpsWarnUnscaledTime = -30f;
+
+        private static string DetectInstalledDlcs()
+        {
+            var dlcs = new List<string>();
+            try
+            {
+                if (Expansions.ExpansionsLoader.IsExpansionInstalled("MakingHistory")) dlcs.Add("MH");
+                if (Expansions.ExpansionsLoader.IsExpansionInstalled("Serenity")) dlcs.Add("BG");
+            }
+            catch { }
+            return string.Join(",", dlcs);
+        }
+
+        private void CheckKspVersionAndModCompatibility()
+        {
+            var warnings = new List<string>();
+            try
+            {
+                if (Versioning.version_major != 1 || Versioning.version_minor != 12)
+                {
+                    warnings.Add($"KSP {Versioning.version_major}.{Versioning.version_minor}.{Versioning.Revision} (ожидалась 1.12.5)");
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (AssemblyLoader.loadedAssemblies != null)
+                {
+                    string[] riskyMods = { "ProceduralParts", "VesselMover", "KSPRecall", "LunaMultiplayer", "DarkMultiPlayer" };
+                    for (int i = 0; i < AssemblyLoader.loadedAssemblies.Count; i++)
+                    {
+                        string asmName = AssemblyLoader.loadedAssemblies[i]?.name ?? string.Empty;
+                        for (int r = 0; r < riskyMods.Length; r++)
+                        {
+                            if (asmName.IndexOf(riskyMods[r], StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                warnings.Add($"конфликтный мод {asmName}");
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            if (warnings.Count > 0)
+            {
+                _compatWarning = string.Join("; ", warnings);
+                Debug.LogWarning($"[KSPCoop] Compatibility notice: {_compatWarning}");
+            }
+        }
+
+        private void Awake()
+        {
+            if (Instance != null)
+            {
+                Destroy(gameObject);
+                return;
+            }
+            Instance = this;
+            DontDestroyOnLoad(gameObject);
+
+            _settings.Load();
+            _playerName = !string.IsNullOrWhiteSpace(_settings.PlayerName) ? _settings.PlayerName : "Jebediah";
+            _hostBindIp = !string.IsNullOrWhiteSpace(_settings.HostBindIp) ? _settings.HostBindIp : "0.0.0.0";
+            _hostPort = !string.IsNullOrWhiteSpace(_settings.HostPort) ? _settings.HostPort : "25565";
+            _hostPassword = _settings.HostPassword ?? "";
+            _joinIp = !string.IsNullOrWhiteSpace(_settings.JoinIp) ? _settings.JoinIp : "127.0.0.1";
+            _joinPort = !string.IsNullOrWhiteSpace(_settings.JoinPort) ? _settings.JoinPort : "25565";
+            _joinPassword = _settings.JoinPassword ?? "";
+
+            Net = new CoopNetworkClient();
+            CareerSync = new CareerSyncManager(Net);
+            VesselSync = new VesselSyncManager(Net);
+            CoPilotInput = new CoPilotInputManager(Net);
+            TimeSync = new TimeSyncManager(Net);
+            TimeSync.IsAnyRemoteVesselWithin = meters => VesselSync.IsAnyRemoteVesselWithin(meters);
+
+            VesselSync.IsLocalCoPilotAdjustingThrottle = () => CoPilotInput.IsAdjustingThrottle();
+            VesselSync.ApplyAuthoritativeThrottleToInput = t => CoPilotInput.ApplyThrottleToFlightInput(t);
+            VesselSync.OnCoPilotVesselLost = (vid, isDestroyed) =>
+            {
+                CoPilotInput.LeaveCurrentVessel();
+                if (isDestroyed)
+                {
+                    ScreenMessages.PostScreenMessage("[Co-op] Корабль экипажа потерпел крушение!", 4f, ScreenMessageStyle.UPPER_CENTER);
+                }
+                else
+                {
+                    ScreenMessages.PostScreenMessage("[Co-op] Корабль экипажа убран / эвакуирован. Возврат в ЦУП...", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    if (HighLogic.LoadedScene == GameScenes.FLIGHT)
+                    {
+                        try { KSP.UI.Dialogs.FlightResultsDialog.Close(); } catch { }
+                        HighLogic.LoadScene(GameScenes.SPACECENTER);
+                    }
+                }
+            };
+            VesselSync.OnJoinedDockedVesselAsCoPilot = survVid =>
+            {
+                CoPilotInput.JoinVesselAsCoPilot(survVid, CoPilotRole.CoPilot);
+            };
+            VesselSync.OnAutoJoinedRemoteVessel = vid =>
+            {
+                CoPilotInput.JoinVesselAsCoPilot(vid, CoPilotRole.Observer);
+                ScreenMessages.PostScreenMessage("[Co-op] Вы перешли на корабль друга в режиме наблюдателя (Зритель).", 4f, ScreenMessageStyle.UPPER_CENTER);
+            };
+
+            _localDlcInfo = DetectInstalledDlcs();
+            CheckKspVersionAndModCompatibility();
+            if (Updater == null)
+            {
+                Updater = new CoopUpdater();
+            }
+            if (!_updateCheckedThisSession)
+            {
+                _updateCheckedThisSession = true;
+                Updater.CheckForUpdatesAsync(false);
+            }
+
+            Net.OnPacketReceived += HandlePacket;
+            Net.OnConnectError += err =>
+            {
+                _statusMessage = err;
+                ScreenMessages.PostScreenMessage($"[Co-op] {err}", 5f, ScreenMessageStyle.UPPER_CENTER);
+            };
+            Net.OnDisconnected += reason =>
+            {
+                UnlockControls();
+                CoPilotInput?.RemoveCoPilotLocks();
+                InputLockManager.RemoveControlLock("KSPCoop_PadOccupied");
+                InputLockManager.RemoveControlLock("KSPCoop_SaveLoadLock");
+                _statusMessage = $"Отключено: {reason}";
+                _transitioningToCareer = false;
+                ScreenMessages.PostScreenMessage($"[Co-op] Отключено: {reason}", 4f, ScreenMessageStyle.UPPER_CENTER);
+
+                if (!IsHosting && HighLogic.LoadedScene != GameScenes.MAINMENU)
+                {
+                    ScreenMessages.PostScreenMessage("[Co-op] Связь с сервером потеряна. Возврат в главное меню...", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    HighLogic.LoadScene(GameScenes.MAINMENU);
+                }
+            };
+
+            CareerSync.RegisterHooks();
+            VesselSync.RegisterHooks();
+            GameEvents.onLevelWasLoadedGUIReady.Add(OnLevelLoaded);
+            GameEvents.onGameSceneLoadRequested.Add(OnSceneLoadRequested);
+            GameEvents.onGUILaunchScreenSpawn.Add(OnLaunchScreenSpawn);
+            _localIps = CoopServer.GetLocalIPv4Addresses();
+        }
+
+        private void OnDestroy()
+        {
+            if (Instance != this) return;
+            UnlockControls();
+            CoPilotInput?.RemoveCoPilotLocks();
+            SaveSettings();
+            GameEvents.onLevelWasLoadedGUIReady.Remove(OnLevelLoaded);
+            GameEvents.onGameSceneLoadRequested.Remove(OnSceneLoadRequested);
+            GameEvents.onGUILaunchScreenSpawn.Remove(OnLaunchScreenSpawn);
+            CareerSync?.UnregisterHooks();
+            VesselSync?.UnregisterHooks();
+            Net?.Disconnect();
+            StopEmbeddedServer();
+        }
+
+        private void OnLaunchScreenSpawn(GameEvents.VesselSpawnInfo info)
+        {
+            if (Net == null || !Net.IsConnected || VesselSync == null) return;
+            string siteName = !string.IsNullOrEmpty(info.callingFacility?.launchSiteName) ? info.callingFacility.launchSiteName : "LaunchPad";
+            if (VesselSync.IsLaunchSiteOccupied(siteName, out string occupiedBy))
+            {
+                ScreenMessages.PostScreenMessage(
+                    $"[Co-op] СТАРТ ЗАБЛОКИРОВАН: Площадка ({siteName}) занята кораблём '{occupiedBy}'!",
+                    5f, ScreenMessageStyle.UPPER_CENTER);
+                try
+                {
+                    if (info.callingFacility != null)
+                    {
+                        var cancelMi = typeof(LaunchSiteFacility).GetMethod("Cancel", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                        cancelMi?.Invoke(info.callingFacility, null);
+                    }
+                    var dlg = UnityEngine.Object.FindObjectOfType<KSP.UI.Screens.VesselSpawnDialog>();
+                    if (dlg != null) Destroy(dlg.gameObject);
+                }
+                catch { }
+            }
+        }
+
+        private void OnSceneLoadRequested(GameScenes scene)
+        {
+            if (scene == GameScenes.MAINMENU)
+            {
+                if (IsHosting)
+                {
+                    StopEmbeddedServer();
+                }
+                else if (Net != null && Net.IsConnected)
+                {
+                    Net.Disconnect();
+                }
+            }
+        }
+
+        private void SyncSettingsFromFields()
+        {
+            _settings.PlayerName = _playerName;
+            _settings.HostBindIp = _hostBindIp;
+            _settings.HostPort = _hostPort;
+            _settings.HostPassword = _hostPassword;
+            _settings.JoinIp = _joinIp;
+            _settings.JoinPort = _joinPort;
+            _settings.JoinPassword = _joinPassword;
+        }
+
+        private void SaveSettings()
+        {
+            SyncSettingsFromFields();
+            _settings.Save();
+        }
+
+        private void UpdateInputLocks()
+        {
+            if (Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(1))
+            {
+                Vector2 mousePos = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
+                if (!_guiVisible || !_windowRect.Contains(mousePos))
+                {
+                    GUIUtility.keyboardControl = 0;
+                }
+            }
+
+            if (Updater != null && Updater.PendingQuit)
+            {
+                Application.Quit();
+                return;
+            }
+
+            bool needLock = _guiVisible && (GUIUtility.keyboardControl != 0);
+            if (needLock && !_isInputLocked)
+            {
+                // CRITICAL FIX: Lock only flight inputs and keyboard typing.
+                // NEVER lock AUTOPILOT or ALL_SHIP_CONTROLS, which permanently breaks SAS and says "нет пилота и ии"!
+                ControlTypes mask = ControlTypes.KEYBOARDINPUT | ControlTypes.PITCH | ControlTypes.YAW | ControlTypes.ROLL | ControlTypes.THROTTLE | ControlTypes.STAGING;
+                InputLockManager.SetControlLock(mask, LockId);
+                _isInputLocked = true;
+            }
+            else if (!needLock && _isInputLocked)
+            {
+                UnlockControls();
+            }
+        }
+
+        private void UnlockControls()
+        {
+            GUIUtility.keyboardControl = 0;
+            if (_isInputLocked)
+            {
+                InputLockManager.RemoveControlLock(LockId);
+                _isInputLocked = false;
+            }
+        }
+
+        private void OnLevelLoaded(GameScenes scene)
+        {
+            _transitioningToCareer = false;
+            TimeSync?.ResetSceneState();
+            if (scene == GameScenes.MAINMENU || HighLogic.CurrentGame == null)
+                return;
+
+            CareerSync.RefreshTrackedBaselines();
+
+            if (_hostNeedsInitialSeed && IsHosting && IsInCareerScene())
+            {
+                _hostNeedsInitialSeed = false;
+                EmbeddedServer.SeedInitialState(
+                    CareerSync.CaptureLocalSnapshot(),
+                    Planetarium.GetUniversalTime(),
+                    VesselSync.CaptureAllLocalProtoVessels());
+            }
+
+            if (_pendingCareerSnapshot != null)
+            {
+                CareerSync.ApplyRemoteSnapshot(_pendingCareerSnapshot);
+                _pendingCareerSnapshot = null;
+            }
+
+            if (_pendingProtoVessels.Count > 0)
+            {
+                for (int i = 0; i < _pendingProtoVessels.Count; i++)
+                {
+                    VesselSync.HandleRemoteProtoVessel(_pendingProtoVessels[i]);
+                }
+                _pendingProtoVessels.Clear();
+            }
+
+            if (_pendingUtc.HasValue)
+            {
+                Planetarium.SetUniversalTime(_pendingUtc.Value);
+                _pendingUtc = null;
+            }
+
+            if (_pendingWarpIndex > 0)
+            {
+                TimeSync.ApplyInitialServerWarp(_pendingWarpIndex, _pendingWarpIsPhysics);
+                _pendingWarpIndex = 0;
+            }
+
+            if (Net != null && Net.IsConnected)
+            {
+                _lastSentScene = scene;
+                _lastSentVesselId = FlightGlobals.ActiveVessel != null ? FlightGlobals.ActiveVessel.id.ToString() : string.Empty;
+                SendSceneUpdate();
+            }
+        }
+
+        private bool IsInCareerScene()
+        {
+            return HighLogic.LoadedScene != GameScenes.MAINMENU
+                && HighLogic.CurrentGame != null
+                && HighLogic.CurrentGame.Mode == Game.Modes.CAREER;
+        }
+
+        private void EnterCoopCareerScene(string folderName)
+        {
+            if (_transitioningToCareer) return;
+            _transitioningToCareer = true;
+
+            try
+            {
+                string saveDir = Path.Combine(KSPUtil.ApplicationRootPath, "saves", folderName);
+                Directory.CreateDirectory(saveDir);
+
+                GameParameters parameters = GameParameters.GetDefaultParameters(Game.Modes.CAREER, GameParameters.Preset.Normal);
+                HighLogic.SaveFolder = folderName;
+                HighLogic.CurrentGame = GamePersistence.CreateNewGame(
+                    folderName,
+                    Game.Modes.CAREER,
+                    parameters,
+                    "Squad/Flags/default",
+                    GameScenes.SPACECENTER,
+                    EditorFacility.None);
+                GamePersistence.SaveGame(HighLogic.CurrentGame, "persistent", folderName, SaveMode.OVERWRITE);
+                HighLogic.CurrentGame.Start();
+            }
+            catch (Exception ex)
+            {
+                _transitioningToCareer = false;
+                _statusMessage = $"Ошибка входа в игру: {ex.Message}";
+                Debug.LogError($"[KSPCoop] Failed to enter career scene: {ex}");
+            }
+        }
+
+        private void Update()
+        {
+            UpdateInputLocks();
+
+            if (Input.GetKeyDown(KeyCode.F10))
+            {
+                _guiVisible = !_guiVisible;
+                if (!_guiVisible)
+                {
+                    UnlockControls();
+                    SaveSettings();
+                }
+            }
+
+            Net?.DrainMainThreadQueue();
+            TimeSync?.Update();
+            VesselSync?.Update();
+
+            // Delayed quickload reload in Flight so incoming ProtoVessels finish applying first
+            if (_pendingQuickloadFocusAt > 0f && Time.unscaledTime >= _pendingQuickloadFocusAt)
+            {
+                _pendingQuickloadFocusAt = -1f;
+                if (HighLogic.LoadedScene == GameScenes.FLIGHT && HighLogic.CurrentGame?.flightState?.protoVessels != null)
+                {
+                    int idx = -1;
+                    if (Guid.TryParse(_pendingQuickloadVesselId, out Guid qGuid))
+                    {
+                        idx = HighLogic.CurrentGame.flightState.protoVessels.FindIndex(p => p != null && p.vesselID == qGuid);
+                    }
+                    if (idx >= 0)
+                        FlightDriver.StartAndFocusVessel(HighLogic.CurrentGame, idx);
+                    else
+                        HighLogic.LoadScene(GameScenes.SPACECENTER);
+                }
+            }
+
+            // LaunchPad / Runway occupancy lock inside VAB / SPH
+            if (Net != null && Net.IsConnected && HighLogic.LoadedSceneIsEditor && EditorLogic.fetch != null)
+            {
+                string siteName = !string.IsNullOrEmpty(EditorLogic.fetch.launchSiteName) ? EditorLogic.fetch.launchSiteName : "LaunchPad";
+                if (VesselSync != null && VesselSync.IsLaunchSiteOccupied(siteName, out string busyVessel))
+                {
+                    _editorLaunchBlockedBy = $"{siteName} ({busyVessel})";
+                    if (EditorLogic.fetch.launchBtn != null)
+                        EditorLogic.fetch.launchBtn.interactable = false;
+                    InputLockManager.SetControlLock(ControlTypes.EDITOR_LAUNCH, "KSPCoop_PadOccupied");
+                }
+                else
+                {
+                    _editorLaunchBlockedBy = string.Empty;
+                    if (EditorLogic.fetch.launchBtn != null)
+                        EditorLogic.fetch.launchBtn.interactable = true;
+                    InputLockManager.RemoveControlLock("KSPCoop_PadOccupied");
+                }
+            }
+            else
+            {
+                _editorLaunchBlockedBy = string.Empty;
+                InputLockManager.RemoveControlLock("KSPCoop_PadOccupied");
+            }
+
+            // L2: Lock native F5/F9 single-player Quickload/Quicksave while connected in Flight
+            if (Net != null && Net.IsConnected && HighLogic.LoadedScene == GameScenes.FLIGHT)
+            {
+                InputLockManager.SetControlLock(ControlTypes.QUICKLOAD | ControlTypes.QUICKSAVE, "KSPCoop_SaveLoadLock");
+            }
+            else
+            {
+                InputLockManager.RemoveControlLock("KSPCoop_SaveLoadLock");
+            }
+
+            // Anti-dupe guard, L1 Revert guard & Co-Pilot hotkeys in Flight
+            bool isCoPilotActive = false;
+            if (HighLogic.LoadedScene == GameScenes.FLIGHT && FlightGlobals.ActiveVessel != null)
+            {
+                string activeVid = FlightGlobals.ActiveVessel.id.ToString();
+                isCoPilotActive = VesselSync != null && VesselSync.IsActingAsCoPilotOn(activeVid);
+                if (isCoPilotActive)
+                {
+                    _lastFlightCoPilotVesselId = activeVid;
+                    // L1: Prevent Co-Pilot or Observer from reverting another player's vessel
+                    FlightDriver.CanRevertToPostInit = false;
+                    FlightDriver.CanRevertToPrelaunch = false;
+                }
+                else if (VesselSync != null && VesselSync.HasAuthority(activeVid))
+                {
+                    _lastFlightCoPilotVesselId = string.Empty;
+                }
+
+                bool canRecover = VesselSync != null && VesselSync.HasAuthority(activeVid) && !isCoPilotActive;
+                var altBtns = UnityEngine.Object.FindObjectOfType<KSP.UI.Screens.AltimeterSliderButtons>();
+                if (altBtns != null && altBtns.vesselRecoveryButton != null)
+                {
+                    altBtns.vesselRecoveryButton.interactable = canRecover;
+                }
+
+                // Auto-dismiss dead FlightResultsDialog on Co-Pilot if Pilot already left Flight to KSC/Editor
+                var frd = UnityEngine.Object.FindObjectOfType<KSP.UI.Dialogs.FlightResultsDialog>();
+                if (frd != null && frd.gameObject.activeSelf && !string.IsNullOrEmpty(_lastFlightCoPilotVesselId))
+                {
+                    bool pilotStillInFlight = _players.Exists(p =>
+                        p.PlayerId != Net.LocalPlayerId &&
+                        p.ActiveVesselId == _lastFlightCoPilotVesselId &&
+                        string.Equals(p.SceneName, "FLIGHT", StringComparison.OrdinalIgnoreCase));
+                    if (!pilotStillInFlight && (FlightGlobals.ActiveVessel.state == Vessel.State.DEAD || FlightGlobals.ActiveVessel.parts.Count == 0))
+                    {
+                        _lastFlightCoPilotVesselId = string.Empty;
+                        try { KSP.UI.Dialogs.FlightResultsDialog.Close(); } catch { }
+                        HighLogic.LoadScene(GameScenes.SPACECENTER);
+                    }
+                }
+            }
+            else
+            {
+                _lastFlightCoPilotVesselId = string.Empty;
+            }
+            CoPilotInput?.UpdateCoPilotHotkeys(isCoPilotActive);
+
+            // H1 Yellow-Clock / Low-FPS proximity warning in Flight
+            if (Net != null && Net.IsConnected && HighLogic.LoadedScene == GameScenes.FLIGHT && Time.unscaledTime - _lastLowFpsWarnUnscaledTime > 15f)
+            {
+                float simRatio = Time.deltaTime / Math.Max(0.0001f, Time.unscaledDeltaTime);
+                if (simRatio < 0.65f && VesselSync != null && VesselSync.IsAnyRemoteVesselWithin(2500.0))
+                {
+                    _lastLowFpsWarnUnscaledTime = Time.unscaledTime;
+                    ScreenMessages.PostScreenMessage("[Co-op] Низкий физический FPS рядом с другим игроком — возможны рывки при сближении.", 4f, ScreenMessageStyle.UPPER_CENTER);
+                }
+            }
+
+            // Authoritative UT heartbeat from Host's active game physics to EmbeddedServer
+            if (IsHosting && HighLogic.LoadedScene != GameScenes.MAINMENU && HighLogic.CurrentGame != null)
+            {
+                EmbeddedServer?.UpdateAuthoritativeUtc(Planetarium.GetUniversalTime());
+            }
+
+            if (Net != null && Net.IsConnected)
+            {
+                Vessel activeV = FlightGlobals.ActiveVessel;
+                bool activeAlive = activeV != null && activeV.state != Vessel.State.DEAD && (activeV.parts == null || activeV.parts.Count > 0);
+                string currentVid = activeAlive ? activeV.id.ToString() : string.Empty;
+                if (HighLogic.LoadedScene != _lastSentScene || currentVid != _lastSentVesselId)
+                {
+                    _lastSentScene = HighLogic.LoadedScene;
+                    _lastSentVesselId = currentVid;
+                    SendSceneUpdate();
+                }
+
+                // Only verify career checksum & cheat diffs once actually loaded inside a Career scene (never in MainMenu!)
+                if (IsInCareerScene() && !_transitioningToCareer && _pendingCareerSnapshot == null)
+                {
+                    _cheatPollTimer += Time.unscaledDeltaTime;
+                    if (_cheatPollTimer >= 1.0f)
+                    {
+                        _cheatPollTimer = 0f;
+                        CareerSync.PollForDirectOrCheatChanges();
+                    }
+
+                    _checksumTimer += Time.unscaledDeltaTime;
+                    if (_checksumTimer >= 15f)
+                    {
+                        _checksumTimer = 0f;
+                        CareerSync.SendChecksumVerification();
+                    }
+                }
+            }
+
+            if (HighLogic.LoadedScene == GameScenes.FLIGHT)
+            {
+                Vessel v = FlightGlobals.ActiveVessel;
+                Guid currentVid = v != null ? v.id : Guid.Empty;
+                if (currentVid != _hookedVesselId)
+                {
+                    if (_hookedVesselId != Guid.Empty)
+                    {
+                        Vessel prev = FlightGlobals.Vessels.Find(x => x.id == _hookedVesselId);
+                        if (prev != null) prev.OnFlyByWire -= CoPilotInput.OnFlyByWire;
+                    }
+                    if (v != null)
+                    {
+                        v.OnFlyByWire -= CoPilotInput.OnFlyByWire;
+                        v.OnFlyByWire += CoPilotInput.OnFlyByWire;
+                        _hookedVesselId = currentVid;
+                    }
+                    else
+                    {
+                        _hookedVesselId = Guid.Empty;
+                    }
+                }
+            }
+            else
+            {
+                _hookedVesselId = Guid.Empty;
+            }
+        }
+
+        private void FixedUpdate()
+        {
+            VesselSync?.FixedUpdate();
+        }
+
+        private void StartEmbeddedServerAndJoin()
+        {
+            _hostPort = (_hostPort ?? "").Trim();
+            _hostBindIp = (_hostBindIp ?? "").Trim();
+            if (string.IsNullOrEmpty(_playerName)) _playerName = "Pilot";
+
+            if (!int.TryParse(_hostPort, out int port) || port < 1 || port > 65535)
+            {
+                _statusMessage = "Ошибка: неверный порт (1–65535)";
+                return;
+            }
+
+            SaveSettings();
+            StopEmbeddedServer();
+
+            try
+            {
+                bool alreadyInCareer = IsInCareerScene();
+                var srv = new CoopServer(_hostBindIp, port, _hostPassword);
+                srv.OnLog += msg => Debug.Log($"[KSPCoop.Server] {msg}");
+
+                if (alreadyInCareer)
+                {
+                    CareerStateSnapshot localCareer = CareerSync.CaptureLocalSnapshot();
+                    List<VesselProtoPacket> localVessels = VesselSync.CaptureAllLocalProtoVessels();
+                    srv.SeedInitialState(localCareer, Planetarium.GetUniversalTime(), localVessels);
+                }
+
+                srv.Start();
+                EmbeddedServer = srv;
+                _localIps = CoopServer.GetLocalIPv4Addresses();
+
+                string connectTarget = (_hostBindIp == "0.0.0.0" || _hostBindIp == "*" || string.IsNullOrWhiteSpace(_hostBindIp))
+                    ? "127.0.0.1"
+                    : _hostBindIp.Trim();
+
+                Net.Connect(connectTarget, srv.BoundPort, _playerName, _hostPassword, _localDlcInfo);
+                _statusMessage = $"Сервер запущен на порту {srv.BoundPort}";
+                ScreenMessages.PostScreenMessage($"[Co-op] Сервер запущен! Порт: {srv.BoundPort}", 4f, ScreenMessageStyle.UPPER_CENTER);
+
+                if (!alreadyInCareer)
+                {
+                    _hostNeedsInitialSeed = true;
+                    _pendingCareerSnapshot = null; // Host uses newly created career as canonical source
+                    EnterCoopCareerScene("KSPCoop_Host");
+                }
+            }
+            catch (Exception ex)
+            {
+                StopEmbeddedServer();
+                _statusMessage = $"Ошибка запуска сервера: {ex.Message}";
+                Debug.LogError($"[KSPCoop] Failed to start embedded server: {ex}");
+            }
+        }
+
+        private void StopEmbeddedServer()
+        {
+            if (EmbeddedServer != null)
+            {
+                EmbeddedServer.Stop();
+                EmbeddedServer = null;
+            }
+            if (Net != null && Net.IsConnected)
+            {
+                Net.Disconnect();
+            }
+            _statusMessage = "Сервер остановлен";
+        }
+
+        private void HandlePacket(NetPacket pkt)
+        {
+            switch (pkt.Type)
+            {
+                case PacketType.HandshakeResponse:
+                    PacketSerializer.DeserializeHandshakeResponse(
+                        pkt.Payload,
+                        out bool success,
+                        out string message,
+                        out int assignedId,
+                        out double serverUtc,
+                        out float warpRate,
+                        out int warpIndex,
+                        out bool isPhysicsWarp);
+
+                    if (!success)
+                    {
+                        _statusMessage = $"Отказ входа: {message}";
+                        ScreenMessages.PostScreenMessage($"[Co-op] Ошибка подключения: {message}", 5f, ScreenMessageStyle.UPPER_CENTER);
+                        Net.Disconnect();
+                        return;
+                    }
+
+                    Net.SetAssignedPlayerId(assignedId);
+                    TimeSync.HandleTimeSync(serverUtc, warpRate);
+                    VesselSync.SuppressSpawnPopupsUntil = Time.unscaledTime + 3.0f;
+                    _pendingUtc = serverUtc;
+                    _pendingWarpIndex = warpIndex;
+                    _pendingWarpIsPhysics = isPhysicsWarp;
+                    _statusMessage = IsHosting
+                        ? $"Хост: {_playerName} (ID {assignedId}) | Порт {EmbeddedServer.BoundPort}"
+                        : $"Подключено: {_playerName} (ID {assignedId})";
+
+                    ScreenMessages.PostScreenMessage($"[Co-op] Подключено к серверу! (ID: {assignedId})", 3f, ScreenMessageStyle.UPPER_CENTER);
+                    if (!string.IsNullOrEmpty(message) && message.StartsWith("DLC_MISMATCH", StringComparison.Ordinal))
+                    {
+                        ScreenMessages.PostScreenMessage($"[Co-op] Внимание: несовпадение DLC ({message}). Корабли с деталями отсутствующих DLC будут скрыты.", 6f, ScreenMessageStyle.UPPER_CENTER);
+                    }
+                    if (!string.IsNullOrEmpty(_compatWarning))
+                    {
+                        ScreenMessages.PostScreenMessage($"[Co-op] Совместимость: {_compatWarning}", 5f, ScreenMessageStyle.UPPER_CENTER);
+                    }
+                    SendSceneUpdate();
+
+                    // If client connected from MainMenu (or non-career scene), automatically load into SpaceCenter!
+                    if (!IsHosting && !IsInCareerScene())
+                    {
+                        EnterCoopCareerScene("KSPCoop_Client");
+                    }
+                    break;
+
+                case PacketType.PlayerListUpdate:
+                    var updatedPlayers = PacketSerializer.DeserializePlayerList(pkt.Payload);
+                    NotifyPlayerJoinOrLeave(_players, updatedPlayers);
+                    _players = updatedPlayers;
+                    break;
+
+                case PacketType.CareerFullSnapshot:
+                    var snap = PacketSerializer.DeserializeCareerSnapshot(pkt.Payload);
+                    if (IsInCareerScene() && !_transitioningToCareer)
+                    {
+                        CareerSync.ApplyRemoteSnapshot(snap);
+                    }
+                    else
+                    {
+                        _pendingCareerSnapshot = snap;
+                    }
+                    break;
+
+                case PacketType.CareerDelta:
+                    var delta = PacketSerializer.DeserializeCareerDelta(pkt.Payload);
+                    if (IsInCareerScene() && !_transitioningToCareer)
+                    {
+                        CareerSync.ApplyRemoteDelta(delta);
+                    }
+                    break;
+
+                case PacketType.KerbalRosterSync:
+                    var kerbals = PacketSerializer.DeserializeKerbalRoster(pkt.Payload);
+                    if (IsInCareerScene() && !_transitioningToCareer)
+                    {
+                        CareerSync.ApplyRemoteKerbalRoster(kerbals);
+                    }
+                    break;
+
+                case PacketType.DesyncAlert:
+                    using (var ms = new MemoryStream(pkt.Payload))
+                    using (var br = new BinaryReader(ms, System.Text.Encoding.UTF8))
+                    {
+                        string alert = br.ReadString();
+                        if (IsInCareerScene())
+                            ScreenMessages.PostScreenMessage($"[Co-op WARNING] {alert}", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    }
+                    break;
+
+                case PacketType.VesselProtoSync:
+                    var vp = PacketSerializer.DeserializeVesselProto(pkt.Payload);
+                    if (IsInCareerScene() && !_transitioningToCareer)
+                    {
+                        VesselSync.HandleRemoteProtoVessel(vp);
+                    }
+                    else
+                    {
+                        _pendingProtoVessels.Add(vp);
+                    }
+                    break;
+
+                case PacketType.VesselRemove:
+                    using (var ms = new MemoryStream(pkt.Payload))
+                    using (var br = new BinaryReader(ms, System.Text.Encoding.UTF8))
+                    {
+                        string vid = br.ReadString();
+                        bool isDestroyed = ms.Position < ms.Length && br.ReadBoolean();
+                        if (IsInCareerScene())
+                            VesselSync.HandleRemoteVesselRemove(vid, isDestroyed);
+                    }
+                    break;
+
+                case PacketType.VesselDockMerge:
+                    var dockPkt = PacketSerializer.DeserializeVesselDockMerge(pkt.Payload);
+                    if (IsInCareerScene() && !_transitioningToCareer)
+                        VesselSync.HandleRemoteDockMerge(dockPkt);
+                    break;
+
+                case PacketType.VesselStateUpdate:
+                    var state = PacketSerializer.DeserializeVesselState(pkt.Payload);
+                    if (IsInCareerScene())
+                        VesselSync.HandleRemoteVesselState(state);
+                    break;
+
+                case PacketType.VesselAuthorityUpdate:
+                    using (var ms = new MemoryStream(pkt.Payload))
+                    using (var br = new BinaryReader(ms, System.Text.Encoding.UTF8))
+                    {
+                        string vid = br.ReadString();
+                        int owner = br.ReadInt32();
+                        VesselSync.SetAuthority(vid, owner);
+                        if (FlightGlobals.ActiveVessel != null && FlightGlobals.ActiveVessel.id.ToString() == vid)
+                        {
+                            if (owner == Net.LocalPlayerId)
+                                VesselSync.SetCoPilotTarget(string.Empty);
+                            else if (owner != 0)
+                                VesselSync.SetCoPilotTarget(vid);
+                        }
+                    }
+                    break;
+
+                case PacketType.CoPilotInput:
+                    var inp = PacketSerializer.DeserializeCoPilotInput(pkt.Payload);
+                    CoPilotInput.HandleRemoteCoPilotInput(inp);
+                    break;
+
+                case PacketType.CoPilotAction:
+                    var act = PacketSerializer.DeserializeCoPilotAction(pkt.Payload);
+                    CoPilotInput.HandleRemoteDiscreteAction(act, VesselSync.HasAuthority(act.VesselId));
+                    break;
+
+                case PacketType.CoPilotRoleAssign:
+                    using (var ms = new MemoryStream(pkt.Payload))
+                    using (var br = new BinaryReader(ms, System.Text.Encoding.UTF8))
+                    {
+                        string vid = br.ReadString();
+                        int pid = br.ReadInt32();
+                        var role = (CoPilotRole)br.ReadByte();
+                        CoPilotInput.HandleRemoteRoleAssign(vid, pid, role);
+                    }
+                    break;
+
+                case PacketType.TimeSync:
+                    PacketSerializer.DeserializeTimeSync(pkt.Payload, out double sUtc, out float wRate, out _, out _);
+                    TimeSync.HandleTimeSync(sUtc, wRate);
+                    break;
+
+                case PacketType.WarpStateUpdate:
+                    var warpState = PacketSerializer.DeserializeWarpState(pkt.Payload);
+                    TimeSync.HandleWarpStateUpdate(warpState);
+                    break;
+
+                case PacketType.QuicksaveSnapshot:
+                    using (var ms = new MemoryStream(pkt.Payload))
+                    using (var br = new BinaryReader(ms, System.Text.Encoding.UTF8))
+                    {
+                        string sname = br.ReadString();
+                        double ut = br.ReadDouble();
+                        ScreenMessages.PostScreenMessage($"[Co-op] Быстрое сохранение '{sname}' (UT={ut:F0})", 3f, ScreenMessageStyle.UPPER_CENTER);
+                    }
+                    break;
+
+                case PacketType.QuickloadExecute:
+                    using (var ms = new MemoryStream(pkt.Payload))
+                    using (var br = new BinaryReader(ms, System.Text.Encoding.UTF8))
+                    {
+                        string sname = br.ReadString();
+                        double ut = br.ReadDouble();
+                        if (IsInCareerScene())
+                        {
+                            Planetarium.SetUniversalTime(ut);
+                            if (HighLogic.LoadedScene == GameScenes.FLIGHT)
+                            {
+                                _pendingQuickloadVesselId = FlightGlobals.ActiveVessel != null ? FlightGlobals.ActiveVessel.id.ToString() : string.Empty;
+                                _pendingQuickloadFocusAt = Time.unscaledTime + 0.35f;
+                            }
+                        }
+                        ScreenMessages.PostScreenMessage($"[Co-op] Быстрая загрузка '{sname}' -> UT={ut:F0}", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    }
+                    break;
+
+                case PacketType.ServerShutdown:
+                    using (var ms = new MemoryStream(pkt.Payload))
+                    using (var br = new BinaryReader(ms, System.Text.Encoding.UTF8))
+                    {
+                        string reason = br.ReadString();
+                        _statusMessage = $"Сервер остановлен: {reason}";
+                        ScreenMessages.PostScreenMessage($"[Co-op] {reason} Возврат в главное меню...", 5f, ScreenMessageStyle.UPPER_CENTER);
+                    }
+                    if (Net != null && Net.IsConnected)
+                    {
+                        Net.Disconnect();
+                    }
+                    if (!IsHosting && HighLogic.LoadedScene != GameScenes.MAINMENU)
+                    {
+                        HighLogic.LoadScene(GameScenes.MAINMENU);
+                    }
+                    break;
+            }
+        }
+
+        private void NotifyPlayerJoinOrLeave(List<PlayerInfo> oldList, List<PlayerInfo> newList)
+        {
+            if (Net == null) return;
+            for (int i = 0; i < newList.Count; i++)
+            {
+                var p = newList[i];
+                if (p.PlayerId == Net.LocalPlayerId) continue;
+                bool existed = oldList.Exists(x => x.PlayerId == p.PlayerId);
+                if (!existed)
+                {
+                    ScreenMessages.PostScreenMessage($"[Co-op] Игрок {p.PlayerName} зашёл на сервер!", 4f, ScreenMessageStyle.UPPER_CENTER);
+                }
+            }
+            for (int i = 0; i < oldList.Count; i++)
+            {
+                var p = oldList[i];
+                if (p.PlayerId == Net.LocalPlayerId) continue;
+                bool stillHere = newList.Exists(x => x.PlayerId == p.PlayerId);
+                if (!stillHere)
+                {
+                    ScreenMessages.PostScreenMessage($"[Co-op] Игрок {p.PlayerName} вышел с сервера.", 4f, ScreenMessageStyle.UPPER_CENTER);
+                }
+            }
+        }
+
+        private void SendSceneUpdate()
+        {
+            if (!Net.IsConnected) return;
+            string vesselId = FlightGlobals.ActiveVessel != null ? FlightGlobals.ActiveVessel.id.ToString() : string.Empty;
+            string vesselName = FlightGlobals.ActiveVessel != null ? FlightGlobals.ActiveVessel.vesselName : string.Empty;
+
+            Net.Send(PacketSerializer.FramePacket(PacketType.PlayerSceneUpdate, bw =>
+            {
+                PacketSerializer.WriteString(bw, HighLogic.LoadedScene.ToString());
+                PacketSerializer.WriteString(bw, vesselId);
+                PacketSerializer.WriteString(bw, vesselName);
+            }));
+        }
+
+        private void OnGUI()
+        {
+            if (!_guiVisible) return;
+
+            GUI.skin = HighLogic.Skin;
+            _windowRect = GUILayout.Window(987654, _windowRect, DrawWindow, "KSP Co-op Career Multiplayer");
+
+            if (TimeSync != null && TimeSync.IsVotingActive)
+            {
+                DrawWarpVoteOverlay();
+            }
+
+            if (!string.IsNullOrEmpty(_editorLaunchBlockedBy) && HighLogic.LoadedSceneIsEditor)
+            {
+                Rect warnRect = new Rect(Screen.width / 2 - 260, 48, 520, 56);
+                GUI.Box(warnRect, GUIContent.none);
+                GUILayout.BeginArea(warnRect);
+                GUILayout.Label($"<color=red><b>[Co-op] СТАРТ ЗАБЛОКИРОВАН!</b></color> Площадка занята: <b>{_editorLaunchBlockedBy}</b>", GUI.skin.label);
+                GUILayout.Label("Подождите, пока игрок взлетит или освободит стартовую площадку.", GUI.skin.label);
+                GUILayout.EndArea();
+            }
+
+            if (Net != null && Net.IsConnected && HighLogic.LoadedScene == GameScenes.FLIGHT && FlightDriver.Pause)
+            {
+                Rect pauseRect = new Rect(Screen.width / 2 - 230, 110, 460, 32);
+                GUI.Box(pauseRect, GUIContent.none);
+                GUILayout.BeginArea(pauseRect);
+                GUILayout.Label("<color=yellow>[Co-op] Пауза работает только локально — время сервера продолжает идти.</color>", GUI.skin.label);
+                GUILayout.EndArea();
+            }
+        }
+
+        private void DrawWindow(int windowId)
+        {
+            GUILayout.BeginVertical();
+
+            _selectedTab = GUILayout.Toolbar(_selectedTab, _tabTitles);
+            GUILayout.Space(8);
+
+            switch (_selectedTab)
+            {
+                case 0: DrawNetworkTab(); break;
+                case 1: DrawCareerTab(); break;
+                case 2: DrawCoPilotTab(); break;
+                case 3: DrawUniverseTab(); break;
+            }
+
+            GUILayout.FlexibleSpace();
+            if (Updater != null)
+            {
+                if (Updater.UpdateAvailable && !Updater.IsDownloading)
+                {
+                    GUI.backgroundColor = Color.green;
+                    if (GUILayout.Button($"Доступно обновление {Updater.LatestVersion} — Скачать и перезапустить KSP", GUILayout.Height(28)))
+                    {
+                        Updater.StartDownloadAndApply(true);
+                    }
+                    GUI.backgroundColor = Color.white;
+                }
+                else if (Updater.IsDownloading)
+                {
+                    GUILayout.Label($"<color=yellow>{Updater.StatusText}</color>", GUI.skin.label);
+                }
+                else
+                {
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label($"Версия мода: v{CoopUpdater.CurrentVersion}", GUI.skin.label);
+                    if (!Updater.IsChecking && GUILayout.Button("Проверить обновления", GUILayout.Width(170), GUILayout.Height(22)))
+                    {
+                        Updater.CheckForUpdatesAsync(true);
+                    }
+                    GUILayout.EndHorizontal();
+                    if (!string.IsNullOrEmpty(Updater.StatusText))
+                    {
+                        GUILayout.Label(Updater.StatusText, GUI.skin.label);
+                    }
+                }
+            }
+            GUILayout.Label($"Статус: {_statusMessage}", GUILayout.Height(24));
+            GUILayout.Label("Скрыть / показать окно: [F10]", GUI.skin.label);
+
+            GUILayout.EndVertical();
+            GUI.DragWindow();
+        }
+
+        private void DrawNetworkTab()
+        {
+            GUILayout.Label("Ваш ник:");
+            string newName = GUILayout.TextField(_playerName, 24);
+            if (newName != _playerName) { _playerName = newName; SaveSettings(); }
+            GUILayout.Space(6);
+
+            if (!IsHosting && !Net.IsConnected)
+            {
+                _networkMode = GUILayout.Toolbar(_networkMode, _networkModeTitles);
+                GUILayout.Space(8);
+
+                if (_networkMode == 0)
+                {
+                    DrawHostSetup();
+                }
+                else
+                {
+                    DrawJoinSetup();
+                }
+            }
+            else if (IsHosting)
+            {
+                GUILayout.Label($"<b>Сервер запущен прямо в игре!</b>");
+                GUILayout.Label($"Порт: <b>{EmbeddedServer.BoundPort}</b> | Пароль: {(EmbeddedServer.HasPassword ? "Да" : "Нет")}");
+                GUILayout.Space(4);
+                GUILayout.Label("IP-адреса для подключения друга:");
+                for (int i = 0; i < _localIps.Count; i++)
+                {
+                    GUILayout.Label($"  • {_localIps[i]}:{EmbeddedServer.BoundPort}");
+                }
+                GUILayout.Space(6);
+                DrawInlinePlayersSummary();
+                GUILayout.Space(8);
+                if (GUILayout.Button("Остановить сервер", GUILayout.Height(30)))
+                {
+                    StopEmbeddedServer();
+                }
+            }
+            else if (Net.IsConnected)
+            {
+                GUILayout.Label($"Подключено к {_joinIp}:{_joinPort}");
+                GUILayout.Space(4);
+                DrawInlinePlayersSummary();
+                GUILayout.Space(6);
+                if (GUILayout.Button("Отключиться", GUILayout.Height(30)))
+                {
+                    Net.Disconnect();
+                    _statusMessage = "Отключено";
+                }
+            }
+
+            if (Net.IsConnected)
+            {
+                GUILayout.Space(10);
+                GUILayout.Label("Кооперативные сохранения:");
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Quicksave (F5)"))
+                {
+                    Net.Send(PacketSerializer.FramePacket(PacketType.QuicksaveInitiate, bw =>
+                    {
+                        PacketSerializer.WriteString(bw, "coop_quicksave");
+                    }));
+                }
+                if (GUILayout.Button("Quickload (F9)"))
+                {
+                    Net.Send(PacketSerializer.FramePacket(PacketType.QuickloadInitiate, bw =>
+                    {
+                        PacketSerializer.WriteString(bw, "coop_quicksave");
+                    }));
+                }
+                GUILayout.EndHorizontal();
+            }
+        }
+
+        private void DrawInlinePlayersSummary()
+        {
+            GUILayout.Label($"Игроки на сервере ({_players.Count}):");
+            for (int i = 0; i < _players.Count; i++)
+            {
+                var p = _players[i];
+                GUILayout.Label($"  • {p.PlayerName} [{p.SceneName}]");
+            }
+        }
+
+        private void DrawHostSetup()
+        {
+            GUILayout.Label("IP сервера (0.0.0.0 = слушать все сети):");
+            string newHostIp = GUILayout.TextField(_hostBindIp, 45);
+            if (newHostIp != _hostBindIp) { _hostBindIp = newHostIp; SaveSettings(); }
+
+            GUILayout.Label("Порт (по умолчанию 25565):");
+            string newHostPort = GUILayout.TextField(_hostPort, 6);
+            if (newHostPort != _hostPort) { _hostPort = newHostPort; SaveSettings(); }
+
+            GUILayout.Label("Пароль (опционально, можно пустым):");
+            string newHostPass = GUILayout.PasswordField(_hostPassword, '*', 32);
+            if (newHostPass != _hostPassword) { _hostPassword = newHostPass; SaveSettings(); }
+
+            GUILayout.Space(8);
+            if (GUILayout.Button("Создать сервер (Открыть для сети)", GUILayout.Height(32)))
+            {
+                StartEmbeddedServerAndJoin();
+            }
+        }
+
+        private void DrawJoinSetup()
+        {
+            GUILayout.Label("IP-адрес сервера:");
+            string newJoinIp = GUILayout.TextField(_joinIp, 64);
+            if (newJoinIp != _joinIp) { _joinIp = newJoinIp; SaveSettings(); }
+
+            GUILayout.Label("Порт:");
+            string newJoinPort = GUILayout.TextField(_joinPort, 6);
+            if (newJoinPort != _joinPort) { _joinPort = newJoinPort; SaveSettings(); }
+
+            GUILayout.Label("Пароль (если установлен на сервере):");
+            string newJoinPass = GUILayout.PasswordField(_joinPassword, '*', 32);
+            if (newJoinPass != _joinPassword) { _joinPassword = newJoinPass; SaveSettings(); }
+
+            GUILayout.Space(8);
+            if (GUILayout.Button("Подключиться к серверу", GUILayout.Height(32)))
+            {
+                _joinPort = (_joinPort ?? "").Trim();
+                _joinIp = (_joinIp ?? "").Trim();
+                if (string.IsNullOrEmpty(_playerName)) _playerName = "Pilot";
+
+                if (int.TryParse(_joinPort, out int port) && port >= 1 && port <= 65535)
+                {
+                    SaveSettings();
+                    _statusMessage = "Подключение...";
+                    try
+                    {
+                        _statusMessage = "Подключение...";
+                        Net.Connect(_joinIp, port, _playerName, _joinPassword, _localDlcInfo);
+                    }
+                    catch (Exception ex)
+                    {
+                        _statusMessage = $"Ошибка: {ex.Message}";
+                    }
+                }
+                else
+                {
+                    _statusMessage = "Некорректный порт (1-65535)";
+                }
+            }
+        }
+
+        private void DrawCareerTab()
+        {
+            if (Funding.Instance != null)
+                GUILayout.Label($"Средства (Funds): {Funding.Instance.Funds:N0}");
+            if (ResearchAndDevelopment.Instance != null)
+                GUILayout.Label($"Наука (Science): {ResearchAndDevelopment.Instance.Science:N1}");
+            if (Reputation.Instance != null)
+                GUILayout.Label($"Репутация: {Reputation.Instance.reputation:N0}");
+            GUILayout.Label($"Ревизия карьеры: {CareerSync.CurrentRevision}");
+
+            GUILayout.Space(10);
+            if (GUILayout.Button("Проверить синхронизацию (Checksum)"))
+            {
+                CareerSync.SendChecksumVerification();
+                ScreenMessages.PostScreenMessage("[Co-op] Проверка контрольной суммы отправлена...", 2.5f, ScreenMessageStyle.UPPER_CENTER);
+            }
+
+            if (GUILayout.Button("Отправить снимок карьеры на сервер"))
+            {
+                var local = CareerSync.CaptureLocalSnapshot();
+                Net.Send(PacketSerializer.SerializeCareerSnapshot(local));
+                ScreenMessages.PostScreenMessage("[Co-op] Локальная карьера отправлена.", 3f, ScreenMessageStyle.UPPER_CENTER);
+            }
+        }
+
+        public void SwitchToVesselAsCoPilot(string vesselId, CoPilotRole role)
+        {
+            if (string.IsNullOrEmpty(vesselId) || HighLogic.CurrentGame == null) return;
+            if (!Guid.TryParse(vesselId, out Guid guid)) return;
+
+            Vessel v = FlightGlobals.Vessels.Find(x => x.id == guid);
+            int vesselIdx = -1;
+
+            if (HighLogic.CurrentGame.flightState != null && HighLogic.CurrentGame.flightState.protoVessels != null)
+            {
+                for (int i = 0; i < HighLogic.CurrentGame.flightState.protoVessels.Count; i++)
+                {
+                    var pv = HighLogic.CurrentGame.flightState.protoVessels[i];
+                    if (pv != null && pv.vesselID == guid)
+                    {
+                        vesselIdx = i;
+                        break;
+                    }
+                }
+            }
+
+            VesselSync.SetCoPilotTarget(vesselId);
+            VesselSync.RequestFreshProto(vesselId);
+            CoPilotInput.JoinVesselAsCoPilot(vesselId, role);
+
+            if (HighLogic.LoadedScene == GameScenes.FLIGHT)
+            {
+                if (v == null && vesselIdx >= 0)
+                {
+                    ProtoVessel pv = HighLogic.CurrentGame.flightState.protoVessels[vesselIdx];
+                    pv.Load(HighLogic.CurrentGame.flightState);
+                    if (pv.vesselRef != null)
+                    {
+                        if (!FlightGlobals.Vessels.Contains(pv.vesselRef))
+                            FlightGlobals.AddVessel(pv.vesselRef);
+                        try { pv.vesselRef.Load(); pv.vesselRef.GoOffRails(); } catch { }
+                        v = pv.vesselRef;
+                    }
+                }
+
+                if (v != null)
+                {
+                    try
+                    {
+                        if (!v.loaded)
+                            v.Load();
+                        v.GoOffRails();
+                    }
+                    catch { }
+                    FlightGlobals.ForceSetActiveVessel(v);
+                    try
+                    {
+                        if (FlightCamera.fetch != null)
+                            FlightCamera.fetch.SetTargetVessel(v);
+                    }
+                    catch { }
+                    ScreenMessages.PostScreenMessage($"[Co-op] Вы перешли на борт корабля {v.vesselName} (Роль: {role})", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    return;
+                }
+            }
+
+            if (vesselIdx >= 0)
+            {
+                ScreenMessages.PostScreenMessage("[Co-op] Загрузка корабля экипажа...", 4f, ScreenMessageStyle.UPPER_CENTER);
+                FlightDriver.StartAndFocusVessel(HighLogic.CurrentGame, vesselIdx);
+            }
+            else
+            {
+                ScreenMessages.PostScreenMessage("[Co-op] Корабль ещё синхронизируется. Подождите пару секунд...", 4f, ScreenMessageStyle.UPPER_CENTER);
+            }
+        }
+
+        private void DrawCoPilotTab()
+        {
+            GUILayout.Label("<b>Корабли других игроков:</b>");
+            bool hasOtherVessel = false;
+            for (int i = 0; i < _players.Count; i++)
+            {
+                var p = _players[i];
+                if (p.PlayerId != Net.LocalPlayerId && !string.IsNullOrEmpty(p.ActiveVesselId))
+                {
+                    hasOtherVessel = true;
+                    GUILayout.Label($"<b>{p.PlayerName}</b> летит на: {p.ActiveVesselName}");
+                    GUILayout.BeginHorizontal();
+                    if (GUILayout.Button("2-й пилот")) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.CoPilot);
+                    if (GUILayout.Button("Инженер")) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.Engineer);
+                    if (GUILayout.Button("Зритель")) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.Observer);
+                    GUILayout.EndHorizontal();
+                    GUILayout.Space(4);
+                }
+            }
+
+            if (!hasOtherVessel)
+            {
+                GUILayout.Label("Другие игроки сейчас не управляют кораблями.");
+            }
+
+            if (FlightGlobals.ActiveVessel != null)
+            {
+                GUILayout.Space(10);
+                Vessel v = FlightGlobals.ActiveVessel;
+                bool isAuth = VesselSync.HasAuthority(v.id.ToString());
+
+                GUILayout.Label($"Текущий активный корабль: <b>{v.vesselName}</b>");
+                GUILayout.Label($"Ваша роль: <b>{CoPilotInput.LocalRole}</b>");
+                GUILayout.Label(isAuth ? "<color=green>Режим: Вы ведёте корабль (Основной пилот)</color>" : "<color=yellow>Режим: Вы в экипаже корабля друга</color>");
+                GUILayout.Space(5);
+
+                GUILayout.Label("Сменить роль на текущем корабле:");
+                GUILayout.BeginHorizontal();
+                if (isAuth || !VesselSync.IsRemoteOwned(v.id.ToString()))
+                {
+                    if (GUILayout.Button("Пилот")) CoPilotInput.SetLocalRole(CoPilotRole.Pilot);
+                }
+                if (GUILayout.Button("2-й пилот")) CoPilotInput.SetLocalRole(CoPilotRole.CoPilot);
+                if (GUILayout.Button("Инженер")) CoPilotInput.SetLocalRole(CoPilotRole.Engineer);
+                if (GUILayout.Button("Зритель")) CoPilotInput.SetLocalRole(CoPilotRole.Observer);
+                GUILayout.EndHorizontal();
+
+                GUILayout.Space(8);
+                GUILayout.Label("Команды экипажа:");
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Шасси")) CoPilotInput.SendDiscreteAction(DiscreteVesselAction.ToggleGear, 0, !v.ActionGroups[KSPActionGroup.Gear], isAuth);
+                if (GUILayout.Button("Свет")) CoPilotInput.SendDiscreteAction(DiscreteVesselAction.ToggleLights, 0, !v.ActionGroups[KSPActionGroup.Light], isAuth);
+                if (GUILayout.Button("Тормоз")) CoPilotInput.SendDiscreteAction(DiscreteVesselAction.ToggleBrakes, 0, !v.ActionGroups[KSPActionGroup.Brakes], isAuth);
+                GUILayout.EndHorizontal();
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("RCS")) CoPilotInput.SendDiscreteAction(DiscreteVesselAction.ToggleRCS, 0, !v.ActionGroups[KSPActionGroup.RCS], isAuth);
+                if (GUILayout.Button("SAS")) CoPilotInput.SendDiscreteAction(DiscreteVesselAction.ToggleSAS, 0, !v.ActionGroups[KSPActionGroup.SAS], isAuth);
+                if (GUILayout.Button("СТУПЕНЬ")) CoPilotInput.SendDiscreteAction(DiscreteVesselAction.Stage, 0, false, isAuth);
+                GUILayout.EndHorizontal();
+            }
+        }
+
+        private void DrawUniverseTab()
+        {
+            GUILayout.Label($"Игроки в сессии ({_players.Count}):");
+            for (int i = 0; i < _players.Count; i++)
+            {
+                PlayerInfo p = _players[i];
+                string vesselDesc = string.IsNullOrEmpty(p.ActiveVesselName) ? "—" : $"{p.ActiveVesselName} ({p.RoleInActiveVessel})";
+                GUILayout.Label($"• <b>{p.PlayerName}</b> (ID {p.PlayerId}) | {p.SceneName} | {vesselDesc}");
+
+                if (p.PlayerId != Net.LocalPlayerId && !string.IsNullOrEmpty(p.ActiveVesselId))
+                {
+                    GUILayout.BeginHorizontal();
+                    if (GUILayout.Button("Сесть 2-м пилотом", GUILayout.Height(22))) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.CoPilot);
+                    if (GUILayout.Button("Сесть инженером", GUILayout.Height(22))) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.Engineer);
+                    if (GUILayout.Button("Зритель", GUILayout.Height(22))) SwitchToVesselAsCoPilot(p.ActiveVesselId, CoPilotRole.Observer);
+                    GUILayout.EndHorizontal();
+                    GUILayout.Space(2);
+                }
+            }
+        }
+
+        private void DrawWarpVoteOverlay()
+        {
+            var ws = TimeSync.CurrentWarpState;
+            float proposedRate = WarpConsensusManager.GetRate(ws.ProposedWarpIndex, ws.ProposedIsPhysicsWarp);
+            Rect voteRect = new Rect(Screen.width / 2 - 210, 40, 420, 115);
+            GUI.Box(voteRect, GUIContent.none);
+            GUILayout.BeginArea(voteRect);
+            GUILayout.Label($"<b>Запрос варпа: Игрок {ws.ProposerPlayerId} -> {proposedRate:N0}x</b>", GUI.skin.label);
+            GUILayout.Label($"Голоса: {ws.VotesFor} / {ws.VotesRequired}", GUI.skin.label);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Согласиться [Y]", GUILayout.Height(35))) TimeSync.CastVote(true);
+            if (GUILayout.Button("Отклонить [N]", GUILayout.Height(35))) TimeSync.CastVote(false);
+            GUILayout.EndHorizontal();
+            GUILayout.EndArea();
+        }
+    }
+}

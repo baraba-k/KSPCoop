@@ -1,0 +1,1718 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using UnityEngine;
+using KSPCoop.Shared;
+
+namespace KSPCoop.Client
+{
+    /// <summary>
+    /// Synchronizes all vessels, physics authority, and kinematics across players.
+    /// Handles both orbital rails (Keplerian) and loaded physics bubbles (< 2.5km).
+    /// </summary>
+    public class VesselSyncManager
+    {
+        private readonly CoopNetworkClient _net;
+        private float _lastStateSendUnscaledTime = 0f;
+        private const float StateSendInterval = 0.05f; // 20 Hz
+        private bool _applyingRemote;
+        private bool _isSceneTransitioning;
+        private string _coPilotVesselId = string.Empty;
+
+        // Authorities: VesselGuid -> OwnerPlayerId
+        private readonly Dictionary<string, int> _authorities = new Dictionary<string, int>();
+        private readonly Dictionary<string, string> _remoteLandedAt = new Dictionary<string, string>();
+        private readonly Dictionary<string, int> _remoteOwners = new Dictionary<string, int>();
+        private readonly Dictionary<string, double> _lastProtoModifiedUtc = new Dictionary<string, double>();
+        private readonly Dictionary<string, float> _pendingProtoSendAt = new Dictionary<string, float>();
+        private readonly Dictionary<string, (float lf, float ox, float ec, float mp, float time)> _resourceRatioCache =
+            new Dictionary<string, (float, float, float, float, float)>();
+        private readonly Dictionary<string, (float throttle, int stage)> _lastAppliedEngineState =
+            new Dictionary<string, (float, int)>();
+
+        public float SuppressSpawnPopupsUntil { get; set; } = 0f;
+
+        // Docking merge tracking
+        private string _pendingDockVidA = string.Empty;
+        private string _pendingDockVidB = string.Empty;
+        private float _dockSuppressUntil = 0f;
+
+        // Kinematic interpolation cache for remote vessels in local physics bubble
+        private class InterpolationTarget
+        {
+            public Vector3d TargetPos;
+            public Quaternion TargetRot;
+            public Vector3d TargetVel;
+            public float ReceivedUnscaledTime;
+            public float Throttle;
+            public string Situation = string.Empty;
+        }
+
+        private readonly Dictionary<string, InterpolationTarget> _interpCache =
+            new Dictionary<string, InterpolationTarget>();
+
+        private readonly HashSet<string> _authorityRequested = new HashSet<string>();
+
+        private float _lastDebrisSendUnscaledTime = 0f;
+
+        public VesselSyncManager(CoopNetworkClient net)
+        {
+            _net = net;
+        }
+
+        public void RegisterHooks()
+        {
+            GameEvents.onVesselCreate.Add(OnVesselCreate);
+            GameEvents.onVesselWillDestroy.Add(OnVesselWillDestroy);
+            GameEvents.onVesselDestroy.Add(OnVesselDestroyed);
+            GameEvents.onVesselRecovered.Add(OnVesselRecovered);
+            GameEvents.onVesselTerminated.Add(OnVesselTerminated);
+            GameEvents.onFlightReady.Add(OnFlightReady);
+            GameEvents.onGameSceneLoadRequested.Add(OnSceneLoadRequested);
+            GameEvents.onLevelWasLoadedGUIReady.Add(OnLevelLoaded);
+            GameEvents.onPartDeCoupleNewVesselComplete.Add(OnNewVesselFromDecouple);
+            GameEvents.onVesselPartCountChanged.Add(OnVesselPartCountChanged);
+            GameEvents.onPartCouple.Add(OnPartCouple);
+            GameEvents.onDockingComplete.Add(OnDockingComplete);
+            GameEvents.onVesselsUndocking.Add(OnVesselsUndocking);
+            GameEvents.onCrewOnEva.Add(OnCrewOnEva);
+            GameEvents.onCrewBoardVessel.Add(OnCrewBoardVessel);
+            GameEvents.OnRevertToLaunchFlightState.Add(OnRevertFlightState);
+            GameEvents.OnRevertToPrelaunchFlightState.Add(OnRevertFlightState);
+        }
+
+        public void UnregisterHooks()
+        {
+            GameEvents.onVesselCreate.Remove(OnVesselCreate);
+            GameEvents.onVesselWillDestroy.Remove(OnVesselWillDestroy);
+            GameEvents.onVesselDestroy.Remove(OnVesselDestroyed);
+            GameEvents.onVesselRecovered.Remove(OnVesselRecovered);
+            GameEvents.onVesselTerminated.Remove(OnVesselTerminated);
+            GameEvents.onFlightReady.Remove(OnFlightReady);
+            GameEvents.onGameSceneLoadRequested.Remove(OnSceneLoadRequested);
+            GameEvents.onLevelWasLoadedGUIReady.Remove(OnLevelLoaded);
+            GameEvents.onPartDeCoupleNewVesselComplete.Remove(OnNewVesselFromDecouple);
+            GameEvents.onVesselPartCountChanged.Remove(OnVesselPartCountChanged);
+            GameEvents.onPartCouple.Remove(OnPartCouple);
+            GameEvents.onDockingComplete.Remove(OnDockingComplete);
+            GameEvents.onVesselsUndocking.Remove(OnVesselsUndocking);
+            GameEvents.onCrewOnEva.Remove(OnCrewOnEva);
+            GameEvents.onCrewBoardVessel.Remove(OnCrewBoardVessel);
+            GameEvents.OnRevertToLaunchFlightState.Remove(OnRevertFlightState);
+            GameEvents.OnRevertToPrelaunchFlightState.Remove(OnRevertFlightState);
+        }
+
+        private void OnSceneLoadRequested(GameScenes scene)
+        {
+            _isSceneTransitioning = true;
+        }
+
+        private void OnLevelLoaded(GameScenes scene)
+        {
+            _isSceneTransitioning = false;
+        }
+
+        public void SetCoPilotTarget(string vesselId)
+        {
+            _coPilotVesselId = vesselId ?? string.Empty;
+        }
+
+        public bool IsActingAsCoPilotOn(string vesselId)
+        {
+            return !string.IsNullOrEmpty(_coPilotVesselId) && _coPilotVesselId == vesselId;
+        }
+
+        public bool IsRemoteOwned(string vesselId)
+        {
+            if (_authorities.TryGetValue(vesselId, out int owner))
+            {
+                return owner != 0 && owner != _net.LocalPlayerId;
+            }
+            return false;
+        }
+
+        public bool HasAuthority(string vesselId)
+        {
+            if (string.IsNullOrEmpty(vesselId) || IsActingAsCoPilotOn(vesselId))
+                return false;
+
+            if (_authorities.TryGetValue(vesselId, out int owner))
+            {
+                if (owner == _net.LocalPlayerId) return true;
+                if (owner != 0) return false;
+
+                // When owner == 0 (unclaimed / disconnected owner), only our active vessel that wasn't owned remotely can auto-claim
+                return FlightGlobals.ActiveVessel != null
+                    && FlightGlobals.ActiveVessel.id.ToString() == vesselId
+                    && !_remoteOwners.ContainsKey(vesselId);
+            }
+
+            // Unknown vessel: only claimable by default if it's our active vessel and not from another player
+            return FlightGlobals.ActiveVessel != null
+                && FlightGlobals.ActiveVessel.id.ToString() == vesselId
+                && !_remoteOwners.ContainsKey(vesselId);
+        }
+
+        public bool IsAnyRemoteVesselWithin(double maxMeters)
+        {
+            if (HighLogic.LoadedScene != GameScenes.FLIGHT || FlightGlobals.ActiveVessel == null) return false;
+            Vector3d myPos = FlightGlobals.ActiveVessel.GetWorldPos3D();
+            double sqrMax = maxMeters * maxMeters;
+            foreach (var kv in _interpCache)
+            {
+                if (kv.Key == FlightGlobals.ActiveVessel.id.ToString()) continue;
+                if ((kv.Value.TargetPos - myPos).sqrMagnitude <= sqrMax)
+                    return true;
+            }
+            return false;
+        }
+
+        public void RequestAuthority(string vesselId, bool claim)
+        {
+            if (!_net.IsConnected || string.IsNullOrEmpty(vesselId)) return;
+            _net.Send(PacketSerializer.FramePacket(PacketType.VesselAuthorityRequest, bw =>
+            {
+                PacketSerializer.WriteString(bw, vesselId);
+                bw.Write(claim);
+            }));
+        }
+
+        public void SetAuthority(string vesselId, int ownerPlayerId)
+        {
+            _authorities[vesselId] = ownerPlayerId;
+            if (ownerPlayerId == _net.LocalPlayerId || ownerPlayerId == 0)
+            {
+                _interpCache.Remove(vesselId);
+            }
+        }
+
+        private static bool IsSyncableVesselType(VesselType vt)
+        {
+            return vt != VesselType.SpaceObject && vt != VesselType.Unknown;
+        }
+
+        public bool IsLaunchSiteOccupied(string siteName, out string occupiedBy)
+        {
+            occupiedBy = string.Empty;
+            if (HighLogic.CurrentGame == null) return false;
+
+            string normSite = string.IsNullOrEmpty(siteName) ? "LaunchPad" : siteName;
+            CelestialBody home = FlightGlobals.GetHomeBody();
+
+            double siteLat = normSite.IndexOf("Runway", StringComparison.OrdinalIgnoreCase) >= 0 ? -0.0486 : -0.097207;
+            double siteLon = normSite.IndexOf("Runway", StringComparison.OrdinalIgnoreCase) >= 0 ? -74.7243 : -74.557677;
+            if (PSystemSetup.Instance != null)
+            {
+                var ls = PSystemSetup.Instance.GetLaunchSite(normSite);
+                if (ls != null && ls.Body != null)
+                {
+                    home = ls.Body;
+                    var sp = ls.GetSpawnPoint(normSite);
+                    if (sp != null)
+                    {
+                        siteLat = sp.latitude;
+                        siteLon = sp.longitude;
+                    }
+                }
+            }
+
+            Vector3d sitePos = home != null ? home.GetWorldSurfacePosition(siteLat, siteLon, 68.0) : Vector3d.zero;
+
+            if (HighLogic.CurrentGame.flightState?.protoVessels != null)
+            {
+                for (int i = 0; i < HighLogic.CurrentGame.flightState.protoVessels.Count; i++)
+                {
+                    ProtoVessel pv = HighLogic.CurrentGame.flightState.protoVessels[i];
+                    if (pv == null || !IsSyncableVesselType(pv.vesselType)) continue;
+                    string vid = pv.vesselID.ToString();
+
+                    bool isGround = pv.situation == Vessel.Situations.PRELAUNCH || pv.situation == Vessel.Situations.LANDED || pv.situation == Vessel.Situations.SPLASHED;
+                    if (!isGround) continue;
+
+                    if (string.Equals(pv.landedAt, normSite, StringComparison.OrdinalIgnoreCase) ||
+                        (_remoteLandedAt.TryGetValue(vid, out string rSite) && string.Equals(rSite, normSite, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        occupiedBy = pv.vesselName;
+                        return true;
+                    }
+
+                    if (home != null && pv.orbitSnapShot != null && pv.orbitSnapShot.ReferenceBodyIndex == FlightGlobals.Bodies.IndexOf(home) && pv.altitude < 250.0)
+                    {
+                        Vector3d pvPos = home.GetWorldSurfacePosition(pv.latitude, pv.longitude, pv.altitude);
+                        if ((pvPos - sitePos).magnitude < 150.0)
+                        {
+                            occupiedBy = pv.vesselName;
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        public List<VesselProtoPacket> CaptureAllLocalProtoVessels()
+        {
+            var result = new List<VesselProtoPacket>();
+            if (HighLogic.CurrentGame?.flightState?.protoVessels == null)
+                return result;
+
+            foreach (ProtoVessel pv in HighLogic.CurrentGame.flightState.protoVessels)
+            {
+                if (pv == null || !IsSyncableVesselType(pv.vesselType)) continue;
+                // Never seed prelaunch editor vessels from local save to the multiplayer server!
+                if (pv.situation == Vessel.Situations.PRELAUNCH && pv.vesselType != VesselType.Station && pv.vesselType != VesselType.Base)
+                    continue;
+
+                var node = new ConfigNode("VESSEL");
+                pv.Save(node);
+                result.Add(new VesselProtoPacket
+                {
+                    VesselId = pv.vesselID.ToString(),
+                    VesselName = pv.vesselName,
+                    VesselType = pv.vesselType.ToString(),
+                    ModifiedUtc = Planetarium.GetUniversalTime(),
+                    ProtoNodeText = node.ToString()
+                });
+            }
+            return result;
+        }
+
+        public Func<bool> IsLocalCoPilotAdjustingThrottle { get; set; }
+        public Action<float> ApplyAuthoritativeThrottleToInput { get; set; }
+
+        public void Update()
+        {
+            if (!_net.IsConnected || HighLogic.LoadedScene != GameScenes.FLIGHT || _isSceneTransitioning) return;
+
+            Vessel active = FlightGlobals.ActiveVessel;
+            if (active != null)
+            {
+                string vid = active.id.ToString();
+
+                // Detect if locally owned active vessel died/exploded in flight (even if FlightResultsDialog is open)
+                if ((active.state == Vessel.State.DEAD || (active.loaded && active.parts != null && active.parts.Count == 0))
+                    && HasAuthority(vid) && !IsActingAsCoPilotOn(vid) && Time.unscaledTime > _dockSuppressUntil)
+                {
+                    SendRemoveById(vid, isDestroyed: true);
+                }
+                else if (active.loaded && active.state != Vessel.State.DEAD)
+                {
+                    if (!string.IsNullOrEmpty(_coPilotVesselId) && _coPilotVesselId != vid)
+                    {
+                        _coPilotVesselId = string.Empty;
+                    }
+
+                    // T2 Auto-Join: if player switched to a remote-owned vessel via Tracking Station or '[' / ']'
+                    if (IsRemoteOwned(vid) && !IsActingAsCoPilotOn(vid))
+                    {
+                        SetCoPilotTarget(vid);
+                        RequestFreshProto(vid);
+                        OnAutoJoinedRemoteVessel?.Invoke(vid);
+                    }
+
+                    if (!IsActingAsCoPilotOn(vid) && (!_authorities.TryGetValue(vid, out int owner) || owner == 0))
+                    {
+                        if (_authorityRequested.Add(vid))
+                        {
+                            RequestAuthority(vid, true);
+                        }
+                    }
+
+                    if (HasAuthority(vid))
+                    {
+                        float now = Time.unscaledTime;
+                        float adaptiveInterval = (active.parts != null && active.parts.Count > 150) ? 0.10f : StateSendInterval;
+                        if (now - _lastStateSendUnscaledTime >= adaptiveInterval)
+                        {
+                            _lastStateSendUnscaledTime = now;
+                            SendActiveVesselState(active);
+                        }
+                    }
+                }
+            }
+
+            // Flush debounced ProtoVessel updates (from staging/part breaks) at most once per 0.25s per vessel
+            if (_pendingProtoSendAt.Count > 0)
+            {
+                float nowT = Time.unscaledTime;
+                var toSend = new List<string>();
+                foreach (var kv in _pendingProtoSendAt)
+                {
+                    if (nowT >= kv.Value) toSend.Add(kv.Key);
+                }
+                for (int i = 0; i < toSend.Count; i++)
+                {
+                    string pvid = toSend[i];
+                    _pendingProtoSendAt.Remove(pvid);
+                    if (Guid.TryParse(pvid, out Guid pguid))
+                    {
+                        Vessel pvV = FlightGlobals.Vessels.Find(x => x.id == pguid);
+                        if (pvV != null && pvV.state != Vessel.State.DEAD && HasAuthority(pvid))
+                        {
+                            SendVesselProto(pvV);
+                        }
+                    }
+                }
+            }
+
+            // Sync owned debris and secondary stages at ~1 Hz so remote players see decoupled stages
+            float curTime = Time.unscaledTime;
+            if (curTime - _lastDebrisSendUnscaledTime >= 1.0f)
+            {
+                _lastDebrisSendUnscaledTime = curTime;
+                if (FlightGlobals.Vessels != null)
+                {
+                    for (int i = 0; i < FlightGlobals.Vessels.Count; i++)
+                    {
+                        Vessel otherV = FlightGlobals.Vessels[i];
+                        if (otherV == null || otherV == active || otherV.state == Vessel.State.DEAD) continue;
+                        if (!IsSyncableVesselType(otherV.vesselType)) continue;
+                        string otherId = otherV.id.ToString();
+                        if (HasAuthority(otherId))
+                        {
+                            SendActiveVesselState(otherV);
+                        }
+                    }
+                }
+            }
+        }
+
+        public void FixedUpdate()
+        {
+            if (!_net.IsConnected || HighLogic.LoadedScene != GameScenes.FLIGHT || _isSceneTransitioning) return;
+            InterpolateRemoteVessels();
+        }
+
+        private void SendActiveVesselState(Vessel v)
+        {
+            CelestialBody body = v.mainBody;
+            if (body == null || !IsSyncableVesselType(v.vesselType)) return;
+
+            Quaternion invBodyRot = Quaternion.Inverse(body.bodyTransform.rotation);
+            Vector3d relPos = invBodyRot * (v.GetWorldPos3D() - body.position);
+            Vector3d relVel = invBodyRot * v.srf_velocity;
+            Orbit o = v.orbit;
+            bool orbitValid = o != null && IsValidOrbit(o.semiMajorAxis, o.eccentricity, o.inclination, o.LAN, o.argumentOfPeriapsis, o.meanAnomalyAtEpoch, o.epoch);
+            if (!IsValidVector3d(relPos)) relPos = Vector3d.zero;
+            if (!IsValidVector3d(relVel)) relVel = Vector3d.zero;
+            Quaternion srfRot = IsValidQuaternion(v.srfRelRotation) ? v.srfRelRotation : Quaternion.identity;
+
+            var pkt = new VesselStatePacket
+            {
+                VesselId = v.id.ToString(),
+                VesselName = v.vesselName,
+                OwnerPlayerId = _net.LocalPlayerId,
+                UniversalTime = Planetarium.GetUniversalTime(),
+                MissionTime = v.missionTime,
+                SyncMode = v.packed ? VesselSyncMode.OrbitalRails : VesselSyncMode.PhysicsBubble,
+                BodyIndex = FlightGlobals.Bodies.IndexOf(body),
+                Situation = v.situation.ToString(),
+                LandedAt = v.landedAt ?? string.Empty,
+                Latitude = IsFinite(v.latitude) ? v.latitude : 0.0,
+                Longitude = IsFinite(v.longitude) ? v.longitude : 0.0,
+                Altitude = IsFinite(v.altitude) ? v.altitude : 0.0,
+
+                SemiMajorAxis = orbitValid ? o.semiMajorAxis : 0,
+                Eccentricity = orbitValid ? o.eccentricity : 0,
+                Inclination = orbitValid ? o.inclination : 0,
+                LongitudeOfAscendingNode = orbitValid ? o.LAN : 0,
+                ArgumentOfPeriapsis = orbitValid ? o.argumentOfPeriapsis : 0,
+                MeanAnomalyAtEpoch = orbitValid ? o.meanAnomalyAtEpoch : 0,
+                Epoch = orbitValid ? o.epoch : 0,
+
+                PosX = relPos.x, PosY = relPos.y, PosZ = relPos.z,
+                VelX = relVel.x, VelY = relVel.y, VelZ = relVel.z,
+                RotX = srfRot.x, RotY = srfRot.y, RotZ = srfRot.z, RotW = srfRot.w,
+                AngVelX = v.angularVelocity.x, AngVelY = v.angularVelocity.y, AngVelZ = v.angularVelocity.z,
+
+                MainThrottle = v.ctrlState.mainThrottle,
+                CurrentStage = v.currentStage,
+                SasEnabled = v.ActionGroups[KSPActionGroup.SAS],
+                RcsEnabled = v.ActionGroups[KSPActionGroup.RCS],
+                GearDown = v.ActionGroups[KSPActionGroup.Gear],
+                LightsOn = v.ActionGroups[KSPActionGroup.Light],
+                BrakesOn = v.ActionGroups[KSPActionGroup.Brakes]
+            };
+
+            ComputeResourceRatios(v, pkt);
+            _net.Send(PacketSerializer.SerializeVesselState(pkt));
+        }
+
+        private void ComputeResourceRatios(Vessel v, VesselStatePacket pkt)
+        {
+            string vid = v.id.ToString();
+            float now = Time.unscaledTime;
+            if (_resourceRatioCache.TryGetValue(vid, out var cached) && now - cached.time < 0.25f)
+            {
+                pkt.LiquidFuelRatio = cached.lf;
+                pkt.OxidizerRatio = cached.ox;
+                pkt.ElectricChargeRatio = cached.ec;
+                pkt.MonoPropellantRatio = cached.mp;
+                return;
+            }
+
+            double lfCur = 0, lfMax = 0;
+            double oxCur = 0, oxMax = 0;
+            double ecCur = 0, ecMax = 0;
+            double mpCur = 0, mpMax = 0;
+
+            for (int i = 0; i < v.parts.Count; i++)
+            {
+                Part p = v.parts[i];
+                for (int r = 0; r < p.Resources.Count; r++)
+                {
+                    PartResource res = p.Resources[r];
+                    if (res.info.name == "LiquidFuel") { lfCur += res.amount; lfMax += res.maxAmount; }
+                    else if (res.info.name == "Oxidizer") { oxCur += res.amount; oxMax += res.maxAmount; }
+                    else if (res.info.name == "ElectricCharge") { ecCur += res.amount; ecMax += res.maxAmount; }
+                    else if (res.info.name == "MonoPropellant") { mpCur += res.amount; mpMax += res.maxAmount; }
+                }
+            }
+
+            pkt.LiquidFuelRatio = lfMax > 0 ? (float)(lfCur / lfMax) : 0f;
+            pkt.OxidizerRatio = oxMax > 0 ? (float)(oxCur / oxMax) : 0f;
+            pkt.ElectricChargeRatio = ecMax > 0 ? (float)(ecCur / ecMax) : 0f;
+            pkt.MonoPropellantRatio = mpMax > 0 ? (float)(mpCur / mpMax) : 0f;
+            _resourceRatioCache[vid] = (pkt.LiquidFuelRatio, pkt.OxidizerRatio, pkt.ElectricChargeRatio, pkt.MonoPropellantRatio, now);
+        }
+
+        public void HandleRemoteVesselState(VesselStatePacket pkt)
+        {
+            if (pkt == null || string.IsNullOrEmpty(pkt.VesselId)) return;
+            if (pkt.OwnerPlayerId == _net.LocalPlayerId) return;
+
+            // Never override a vessel we currently control as its true Pilot / authority owner
+            bool isCoPilot = IsActingAsCoPilotOn(pkt.VesselId);
+            bool locallyPilotingActive = FlightGlobals.ActiveVessel != null
+                && FlightGlobals.ActiveVessel.id.ToString() == pkt.VesselId
+                && !isCoPilot;
+            if (_authorities.TryGetValue(pkt.VesselId, out int knownOwner) && knownOwner == _net.LocalPlayerId && !isCoPilot)
+                return;
+            if (locallyPilotingActive && knownOwner == 0)
+                return;
+
+            if (pkt.OwnerPlayerId != 0 && pkt.OwnerPlayerId != _net.LocalPlayerId)
+            {
+                _authorities[pkt.VesselId] = pkt.OwnerPlayerId;
+                _remoteOwners[pkt.VesselId] = pkt.OwnerPlayerId;
+            }
+            _remoteLandedAt[pkt.VesselId] = pkt.LandedAt ?? string.Empty;
+
+            if (!Guid.TryParse(pkt.VesselId, out Guid guid)) return;
+
+            if (pkt.BodyIndex < 0 || pkt.BodyIndex >= FlightGlobals.Bodies.Count) return;
+            CelestialBody body = FlightGlobals.Bodies[pkt.BodyIndex];
+            if (body == null) return;
+
+            Enum.TryParse(pkt.Situation, out Vessel.Situations sit);
+
+            // 1. Locate or update ProtoVessel directly in flightState (for Tracking Station, Map, and Scene Loads)
+            ProtoVessel pv = null;
+            if (HighLogic.CurrentGame?.flightState?.protoVessels != null)
+            {
+                pv = HighLogic.CurrentGame.flightState.protoVessels.Find(p => p.vesselID == guid);
+                if (pv != null)
+                {
+                    if (IsFinite(pkt.Latitude)) pv.latitude = pkt.Latitude;
+                    if (IsFinite(pkt.Longitude)) pv.longitude = pkt.Longitude;
+                    if (IsFinite(pkt.Altitude)) pv.altitude = pkt.Altitude;
+                    pv.situation = sit;
+                    pv.landed = (sit == Vessel.Situations.LANDED || sit == Vessel.Situations.PRELAUNCH);
+                    pv.splashed = (sit == Vessel.Situations.SPLASHED);
+
+                    // Always clear landedAt on remote vessels so KSP never blocks VAB launches
+                    pv.landedAt = string.Empty;
+                    pv.displaylandedAt = string.Empty;
+
+                    // Ensure orbitSnapShot is always synced for Tracking Station and scene transitions
+                    if (pv.orbitSnapShot == null && body != null)
+                    {
+                        try { pv.orbitSnapShot = new OrbitSnapshot(body); } catch { }
+                    }
+                    if (pv.orbitSnapShot != null && IsValidOrbit(pkt.SemiMajorAxis, pkt.Eccentricity, pkt.Inclination, pkt.LongitudeOfAscendingNode, pkt.ArgumentOfPeriapsis, pkt.MeanAnomalyAtEpoch, pkt.Epoch))
+                    {
+                        pv.orbitSnapShot.semiMajorAxis = pkt.SemiMajorAxis;
+                        pv.orbitSnapShot.eccentricity = pkt.Eccentricity;
+                        pv.orbitSnapShot.inclination = pkt.Inclination;
+                        pv.orbitSnapShot.argOfPeriapsis = pkt.ArgumentOfPeriapsis;
+                        pv.orbitSnapShot.LAN = pkt.LongitudeOfAscendingNode;
+                        pv.orbitSnapShot.meanAnomalyAtEpoch = pkt.MeanAnomalyAtEpoch;
+                        pv.orbitSnapShot.epoch = pkt.Epoch;
+                        pv.orbitSnapShot.ReferenceBodyIndex = pkt.BodyIndex;
+                    }
+                }
+            }
+
+            Vessel v = FlightGlobals.Vessels.Find(x => x.id == guid);
+            if (v == null && pv != null)
+            {
+                pv.Load(HighLogic.CurrentGame.flightState);
+                if (pv.vesselRef != null)
+                {
+                    if (!FlightGlobals.Vessels.Contains(pv.vesselRef))
+                        FlightGlobals.AddVessel(pv.vesselRef);
+
+                    if (HighLogic.LoadedScene == GameScenes.FLIGHT)
+                    {
+                        try
+                        {
+                            pv.vesselRef.Load();
+                            pv.vesselRef.GoOffRails();
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.LogWarning($"[KSPCoop] Remote vessel Load warning: {ex.Message}");
+                        }
+                    }
+                    v = pv.vesselRef;
+                    TuneVesselRanges(v);
+                }
+            }
+            if (v == null) return;
+
+            // 2. Keep vessel coordinates and situation consistent across all scenes
+            if (IsFinite(pkt.Latitude)) v.latitude = pkt.Latitude;
+            if (IsFinite(pkt.Longitude)) v.longitude = pkt.Longitude;
+            if (IsFinite(pkt.Altitude)) v.altitude = pkt.Altitude;
+            v.situation = sit;
+
+            if (v.protoVessel != null)
+            {
+                v.protoVessel.latitude = v.latitude;
+                v.protoVessel.longitude = v.longitude;
+                v.protoVessel.altitude = v.altitude;
+                v.protoVessel.situation = sit;
+                v.protoVessel.landed = (sit == Vessel.Situations.LANDED || sit == Vessel.Situations.PRELAUNCH);
+                v.protoVessel.splashed = (sit == Vessel.Situations.SPLASHED);
+                v.protoVessel.landedAt = string.Empty;
+                v.protoVessel.displaylandedAt = string.Empty;
+                v.landedAt = string.Empty;
+                v.displaylandedAt = string.Empty;
+            }
+
+            ApplyResourceRatios(v, pkt);
+
+            // Apply discrete stage and control states
+            v.currentStage = pkt.CurrentStage;
+            if (!isCoPilot || IsLocalCoPilotAdjustingThrottle == null || !IsLocalCoPilotAdjustingThrottle())
+            {
+                v.ctrlState.mainThrottle = pkt.MainThrottle;
+                if (isCoPilot)
+                    ApplyAuthoritativeThrottleToInput?.Invoke(pkt.MainThrottle);
+            }
+            v.ActionGroups.SetGroup(KSPActionGroup.SAS, pkt.SasEnabled);
+            v.ActionGroups.SetGroup(KSPActionGroup.RCS, pkt.RcsEnabled);
+            v.ActionGroups.SetGroup(KSPActionGroup.Gear, pkt.GearDown);
+            v.ActionGroups.SetGroup(KSPActionGroup.Light, pkt.LightsOn);
+            v.ActionGroups.SetGroup(KSPActionGroup.Brakes, pkt.BrakesOn);
+
+            // Activate engine modules and plumes only when throttle or stage actually changes (H2 performance optimization)
+            bool engineDirty = !_lastAppliedEngineState.TryGetValue(pkt.VesselId, out var prevEng)
+                || Math.Abs(prevEng.throttle - pkt.MainThrottle) > 0.01f
+                || prevEng.stage != pkt.CurrentStage;
+
+            if (engineDirty && v.loaded && v.parts != null)
+            {
+                _lastAppliedEngineState[pkt.VesselId] = (pkt.MainThrottle, pkt.CurrentStage);
+                for (int i = 0; i < v.parts.Count; i++)
+                {
+                    Part p = v.parts[i];
+                    if (p == null || p.Modules == null) continue;
+                    bool stageActive = p.inverseStage >= pkt.CurrentStage;
+                    for (int m = 0; m < p.Modules.Count; m++)
+                    {
+                        if (p.Modules[m] is ModuleEngines me)
+                        {
+                            if (pkt.MainThrottle > 0.01f && (me.EngineIgnited || stageActive))
+                            {
+                                if (!me.EngineIgnited) me.Activate();
+                                me.currentThrottle = pkt.MainThrottle;
+                            }
+                            else if (me.EngineIgnited)
+                            {
+                                me.currentThrottle = 0f;
+                            }
+                        }
+                        else if (p.Modules[m] is ModuleEnginesFX mefx)
+                        {
+                            if (pkt.MainThrottle > 0.01f && (mefx.EngineIgnited || stageActive))
+                            {
+                                if (!mefx.EngineIgnited) mefx.Activate();
+                                mefx.currentThrottle = pkt.MainThrottle;
+                            }
+                            else if (mefx.EngineIgnited)
+                            {
+                                mefx.currentThrottle = 0f;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Ensure discovery info and native OrbitRenderer (never manually call MapObject.Create at (0,0,0)!)
+            if (v.DiscoveryInfo != null && IsSyncableVesselType(v.vesselType))
+            {
+                v.DiscoveryInfo.SetLevel(DiscoveryLevels.Owned);
+                v.DiscoveryInfo.HaveKnowledgeAbout(DiscoveryLevels.Owned);
+            }
+            bool addedRenderer = EnsureOrbitRenderer(v);
+            if (addedRenderer && HighLogic.LoadedScene == GameScenes.TRACKSTATION)
+            {
+                RefreshTrackingStationList();
+            }
+
+            // 3. Orbit math for Tracking Station & Map View
+            bool isFlightOrOrbit = sit == Vessel.Situations.FLYING || sit == Vessel.Situations.SUB_ORBITAL || sit == Vessel.Situations.ORBITING || sit == Vessel.Situations.ESCAPING;
+            if (isFlightOrOrbit && v.orbit != null && IsValidOrbit(pkt.SemiMajorAxis, pkt.Eccentricity, pkt.Inclination, pkt.LongitudeOfAscendingNode, pkt.ArgumentOfPeriapsis, pkt.MeanAnomalyAtEpoch, pkt.Epoch))
+            {
+                v.orbit.SetOrbit(
+                    pkt.Inclination,
+                    pkt.Eccentricity,
+                    pkt.SemiMajorAxis,
+                    pkt.LongitudeOfAscendingNode,
+                    pkt.ArgumentOfPeriapsis,
+                    pkt.MeanAnomalyAtEpoch,
+                    pkt.Epoch,
+                    body);
+
+                if (v.protoVessel != null)
+                {
+                    v.protoVessel.orbitSnapShot = new OrbitSnapshot(v.orbit);
+                }
+
+                if (v.orbitDriver != null)
+                {
+                    if (v.orbitDriver.updateMode == OrbitDriver.UpdateMode.IDLE)
+                        v.orbitDriver.SetOrbitMode(OrbitDriver.UpdateMode.UPDATE);
+                    v.orbitDriver.updateFromParameters();
+
+                    if (v.orbitDriver.Renderer != null)
+                    {
+                        v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.REDRAW_AND_RECALCULATE;
+                        v.orbitDriver.Renderer.drawIcons = OrbitRendererBase.DrawIcons.ALL;
+                    }
+                }
+            }
+            else if (!isFlightOrOrbit)
+            {
+                // Landed / Prelaunch craft: position ON SURFACE of planet, not at core!
+                if (v.orbitDriver != null)
+                {
+                    v.orbitDriver.SetOrbitMode(OrbitDriver.UpdateMode.IDLE);
+                    // OrbitDriver.pos is the vector from body center to vessel surface position!
+                    Vector3d relSrfPos = body.GetRelSurfacePosition(v.latitude, v.longitude, v.altitude);
+                    if (IsValidVector3d(relSrfPos))
+                        v.orbitDriver.pos = relSrfPos;
+                    if (v.orbitDriver.Renderer != null)
+                    {
+                        v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.OFF;
+                        v.orbitDriver.Renderer.drawIcons = OrbitRendererBase.DrawIcons.ALL;
+                    }
+                }
+            }
+
+            // 4. Physical Bubble Interpolation Target (validated against NaN/Infinity, PQS terrain clamp & Kraken jumps)
+            if (!IsFinite(pkt.Latitude) || !IsFinite(pkt.Longitude) || !IsFinite(pkt.Altitude)) return;
+            double targetAlt = pkt.Altitude;
+            if (sit == Vessel.Situations.LANDED || sit == Vessel.Situations.PRELAUNCH)
+            {
+                // W1 PQS Terrain Clamp: prevent differing client terrain polygons from burying landed craft underground
+                double localTerrainAlt = body.TerrainAltitude(pkt.Latitude, pkt.Longitude, true);
+                if (IsFinite(localTerrainAlt) && targetAlt < localTerrainAlt + 0.15)
+                    targetAlt = localTerrainAlt + 0.15;
+            }
+            Vector3d worldPos = body.GetWorldSurfacePosition(pkt.Latitude, pkt.Longitude, targetAlt);
+            Quaternion rawRot = new Quaternion(pkt.RotX, pkt.RotY, pkt.RotZ, pkt.RotW);
+            if (!IsValidQuaternion(rawRot)) rawRot = Quaternion.identity;
+            Quaternion worldRot = body.bodyTransform.rotation * rawRot;
+            Vector3d rawVel = new Vector3d(pkt.VelX, pkt.VelY, pkt.VelZ);
+            Vector3d worldVel = IsValidVector3d(rawVel) ? (body.bodyTransform.rotation * rawVel) : Vector3d.zero;
+            if (!IsValidVector3d(worldPos) || !IsValidVector3d(worldVel)) return;
+
+            bool firstPacket = !_interpCache.TryGetValue(pkt.VesselId, out InterpolationTarget prevTarget);
+            // W2 Kraken Jump Filter: discard physically impossible single-tick teleports (> 50km/s artifact)
+            if (!firstPacket && prevTarget != null)
+            {
+                float age = Time.unscaledTime - prevTarget.ReceivedUnscaledTime;
+                if (age >= 0f && age < 2.0f)
+                {
+                    double dt = Math.Max(0.05, age);
+                    double jumpDist = (worldPos - prevTarget.TargetPos).magnitude;
+                    double maxPlausible = Math.Max(5000.0, (prevTarget.TargetVel.magnitude + worldVel.magnitude + 2000.0) * dt * 3.0);
+                    if (jumpDist > maxPlausible)
+                    {
+                        return;
+                    }
+                }
+            }
+            _interpCache[pkt.VesselId] = new InterpolationTarget
+            {
+                TargetPos = worldPos,
+                TargetRot = worldRot,
+                TargetVel = worldVel,
+                ReceivedUnscaledTime = Time.unscaledTime,
+                Throttle = pkt.MainThrottle,
+                Situation = pkt.Situation
+            };
+
+            // Snap immediately on very first telemetry packet if co-piloting so initial orientation & pos match
+            if (firstPacket && isCoPilot && HighLogic.LoadedScene == GameScenes.FLIGHT && v.loaded)
+            {
+                v.SetPosition(worldPos);
+                v.SetRotation(worldRot, true);
+                v.SetWorldVelocity(worldVel);
+            }
+        }
+
+        private static void ApplyResourceRatios(Vessel v, VesselStatePacket pkt)
+        {
+            if (v == null || pkt == null) return;
+
+            // In-flight loaded parts
+            if (v.parts != null && v.loaded)
+            {
+                for (int i = 0; i < v.parts.Count; i++)
+                {
+                    Part p = v.parts[i];
+                    if (p.Resources == null) continue;
+                    for (int r = 0; r < p.Resources.Count; r++)
+                    {
+                        PartResource res = p.Resources[r];
+                        if (res == null || res.maxAmount <= 0) continue;
+                        if (res.info.name == "LiquidFuel" && pkt.LiquidFuelRatio >= 0)
+                            res.amount = res.maxAmount * pkt.LiquidFuelRatio;
+                        else if (res.info.name == "Oxidizer" && pkt.OxidizerRatio >= 0)
+                            res.amount = res.maxAmount * pkt.OxidizerRatio;
+                        else if (res.info.name == "ElectricCharge" && pkt.ElectricChargeRatio >= 0)
+                            res.amount = res.maxAmount * pkt.ElectricChargeRatio;
+                        else if (res.info.name == "MonoPropellant" && pkt.MonoPropellantRatio >= 0)
+                            res.amount = res.maxAmount * pkt.MonoPropellantRatio;
+                    }
+                }
+            }
+
+            // ProtoVessel snapshots for Tracking Station and scene transitions
+            if (v.protoVessel != null && v.protoVessel.protoPartSnapshots != null)
+            {
+                for (int i = 0; i < v.protoVessel.protoPartSnapshots.Count; i++)
+                {
+                    var pps = v.protoVessel.protoPartSnapshots[i];
+                    if (pps == null || pps.resources == null) continue;
+                    for (int r = 0; r < pps.resources.Count; r++)
+                    {
+                        var pres = pps.resources[r];
+                        if (pres == null || pres.maxAmount <= 0) continue;
+                        if (pres.resourceName == "LiquidFuel" && pkt.LiquidFuelRatio >= 0)
+                            pres.amount = pres.maxAmount * pkt.LiquidFuelRatio;
+                        else if (pres.resourceName == "Oxidizer" && pkt.OxidizerRatio >= 0)
+                            pres.amount = pres.maxAmount * pkt.OxidizerRatio;
+                        else if (pres.resourceName == "ElectricCharge" && pkt.ElectricChargeRatio >= 0)
+                            pres.amount = pres.maxAmount * pkt.ElectricChargeRatio;
+                        else if (pres.resourceName == "MonoPropellant" && pkt.MonoPropellantRatio >= 0)
+                            pres.amount = pres.maxAmount * pkt.MonoPropellantRatio;
+                    }
+                }
+            }
+        }
+
+        private static bool IsFinite(double d)
+        {
+            return !double.IsNaN(d) && !double.IsInfinity(d);
+        }
+
+        private static bool IsValidVector3d(Vector3d v)
+        {
+            return IsFinite(v.x) && IsFinite(v.y) && IsFinite(v.z);
+        }
+
+        private static bool IsValidQuaternion(Quaternion q)
+        {
+            return IsFinite(q.x) && IsFinite(q.y) && IsFinite(q.z) && IsFinite(q.w)
+                && (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w) > 1e-6f;
+        }
+
+        private static bool IsValidOrbit(double sma, double ecc, double inc, double lan, double argPe, double mna, double epoch)
+        {
+            return IsFinite(sma) && Math.Abs(sma) > 1000.0
+                && IsFinite(ecc) && ecc >= 0.0
+                && IsFinite(inc) && IsFinite(lan) && IsFinite(argPe) && IsFinite(mna) && IsFinite(epoch);
+        }
+
+        public Action<string, bool> OnCoPilotVesselLost { get; set; }
+        public Action<string> OnJoinedDockedVesselAsCoPilot { get; set; }
+        public Action<string> OnAutoJoinedRemoteVessel { get; set; }
+
+        private static bool IsDockingMagnetActiveBetween(Vessel a, Vessel b)
+        {
+            if (a == null || b == null || !a.loaded || !b.loaded) return false;
+            if ((a.GetWorldPos3D() - b.GetWorldPos3D()).sqrMagnitude > 225.0) return false; // > 15m
+
+            if (HasAcquiringDockPort(a) || HasAcquiringDockPort(b))
+                return true;
+            return false;
+        }
+
+        private static bool HasAcquiringDockPort(Vessel v)
+        {
+            if (v?.parts == null) return false;
+            for (int i = 0; i < v.parts.Count; i++)
+            {
+                Part p = v.parts[i];
+                if (p?.Modules == null) continue;
+                for (int m = 0; m < p.Modules.Count; m++)
+                {
+                    if (p.Modules[m] is ModuleDockingNode dn && !string.IsNullOrEmpty(dn.state) && dn.state.StartsWith("Acquire", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private void InterpolateRemoteVessels()
+        {
+            if (HighLogic.LoadedScene != GameScenes.FLIGHT) return;
+
+            // V1 Warp Protection: never GoOffRails or SetPosition on remote vessels during on-rails HIGH TimeWarp!
+            bool highWarpActive = TimeWarp.fetch != null && TimeWarp.CurrentRate > 1f && TimeWarp.WarpMode == TimeWarp.Modes.HIGH;
+            if (highWarpActive)
+            {
+                if (FlightGlobals.Vessels != null)
+                {
+                    for (int i = 0; i < FlightGlobals.Vessels.Count; i++)
+                    {
+                        Vessel rv = FlightGlobals.Vessels[i];
+                        if (rv != null && rv != FlightGlobals.ActiveVessel && rv.loaded && !rv.packed)
+                        {
+                            try { rv.GoOnRails(); } catch { }
+                        }
+                    }
+                }
+                return;
+            }
+
+            foreach (var kv in _interpCache)
+            {
+                string vid = kv.Key;
+                bool isActive = FlightGlobals.ActiveVessel != null && FlightGlobals.ActiveVessel.id.ToString() == vid;
+                if (isActive)
+                {
+                    // Never force position/velocity on the active vessel if we are pilot/authority!
+                    if (HasAuthority(vid) || !IsActingAsCoPilotOn(vid))
+                        continue;
+                }
+
+                InterpolationTarget t = kv.Value;
+
+                if (!Guid.TryParse(vid, out Guid guid)) continue;
+                Vessel v = FlightGlobals.Vessels.Find(x => x.id == guid);
+                if (v == null || v.state == Vessel.State.DEAD) continue;
+
+                // E2 Distance Guard: NEVER load or GoOffRails on vessels at another planet or > 100km from ActiveVessel!
+                Vessel active = FlightGlobals.ActiveVessel;
+                if (!isActive && active != null)
+                {
+                    bool sameBody = v.mainBody == active.mainBody;
+                    double sqrDist = sameBody ? (t.TargetPos - active.GetWorldPos3D()).sqrMagnitude : double.MaxValue;
+                    if (!sameBody || sqrDist > 100000.0 * 100000.0)
+                    {
+                        if (v.loaded)
+                        {
+                            try { v.Unload(); } catch { }
+                        }
+                        continue;
+                    }
+                }
+
+                // F2 Lag Freeze Guard: if packets stop for > 4s, gently damp velocity instead of letting gravity/PhysX drift
+                if (Time.unscaledTime - t.ReceivedUnscaledTime > 4.0f)
+                {
+                    if (v.loaded && !v.packed)
+                    {
+                        v.IgnoreGForces(10);
+                        bool airborne = t.Situation == "FLYING" || t.Situation == "SUB_ORBITAL" || t.Situation == "ORBITING" || t.Situation == "ESCAPING";
+                        v.SetWorldVelocity(airborne ? (t.TargetVel * 0.5) : Vector3d.zero);
+                        if (v.parts != null)
+                        {
+                            for (int i = 0; i < v.parts.Count; i++)
+                            {
+                                if (v.parts[i]?.rb != null)
+                                {
+                                    v.parts[i].rb.useGravity = false;
+                                    v.parts[i].rb.angularVelocity = Vector3.zero;
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                // Ensure remote vessel within range is loaded and visible
+                if (!v.loaded)
+                {
+                    try
+                    {
+                        v.Load();
+                    }
+                    catch { }
+                }
+                if (!v.loaded) continue;
+
+                if (v.packed)
+                {
+                    v.GoOffRails();
+                    if (v.parts != null)
+                    {
+                        for (int pIdx = 0; pIdx < v.parts.Count; pIdx++)
+                        {
+                            v.parts[pIdx]?.Unpack();
+                        }
+                    }
+                }
+
+                // If remote craft is flying/in orbit or moving, unfreeze from surface clamps!
+                bool remoteIsFlying = t.Situation == "FLYING" || t.Situation == "SUB_ORBITAL" || t.Situation == "ORBITING" || t.Situation == "ESCAPING";
+                if (remoteIsFlying && (v.situation == Vessel.Situations.PRELAUNCH || v.situation == Vessel.Situations.LANDED))
+                {
+                    v.situation = Vessel.Situations.FLYING;
+                    // Release any launch clamps locally
+                    if (v.parts != null)
+                    {
+                        for (int i = v.parts.Count - 1; i >= 0; i--)
+                        {
+                            Part p = v.parts[i];
+                            if (p != null && (p.name.Contains("launchClamp") || p.FindModuleImplementing<LaunchClamp>() != null))
+                            {
+                                p.Die();
+                            }
+                        }
+                    }
+                    v.GoOffRails();
+                }
+
+                if (isActive && IsActingAsCoPilotOn(vid))
+                {
+                    // Co-Pilot on active vessel: lock to Pilot's authoritative kinematics with smooth interpolation
+                    v.IgnoreGForces(10);
+                    if (Enum.TryParse(t.Situation, out Vessel.Situations targetSit))
+                        v.situation = targetSit;
+
+                    // Detach any launch clamps if pilot is airborne
+                    if (remoteIsFlying && v.parts != null)
+                    {
+                        for (int i = v.parts.Count - 1; i >= 0; i--)
+                        {
+                            Part p = v.parts[i];
+                            if (p != null && (p.name.Contains("launchClamp") || p.FindModuleImplementing<LaunchClamp>() != null))
+                            {
+                                p.Die();
+                            }
+                        }
+                    }
+
+                    // Disable local PhysX gravity divergence, angular spin, and crash damage
+                    if (v.parts != null)
+                    {
+                        for (int i = 0; i < v.parts.Count; i++)
+                        {
+                            Part p = v.parts[i];
+                            if (p == null) continue;
+                            if (p.rb != null)
+                            {
+                                p.rb.useGravity = (t.Situation == "LANDED" || t.Situation == "PRELAUNCH");
+                                p.rb.angularVelocity = Vector3.zero;
+                            }
+                            p.crashTolerance = float.MaxValue;
+                        }
+                    }
+
+                    // Dead-reckon target position between network packets
+                    t.TargetPos += t.TargetVel * Time.fixedDeltaTime;
+
+                    Vector3d curPos = v.GetWorldPos3D();
+                    Vector3d posError = t.TargetPos - curPos;
+
+                    if (posError.sqrMagnitude > 400.0) // snap if > 20 meters off
+                    {
+                        v.SetPosition(t.TargetPos);
+                        v.SetRotation(t.TargetRot, true);
+                        v.SetWorldVelocity(t.TargetVel);
+                    }
+                    else
+                    {
+                        if (posError.sqrMagnitude > 0.04)
+                        {
+                            v.SetPosition(Vector3d.Lerp(curPos, t.TargetPos, 0.35));
+                        }
+                        Vector3d smoothVel = t.TargetVel + posError * 8.0;
+                        v.SetWorldVelocity(smoothVel);
+                        Quaternion tgtRot = Quaternion.Slerp(v.transform.rotation, t.TargetRot, 0.65f);
+                        v.SetRotation(tgtRot, true);
+                    }
+
+                    if (IsLocalCoPilotAdjustingThrottle == null || !IsLocalCoPilotAdjustingThrottle())
+                    {
+                        v.ctrlState.mainThrottle = t.Throttle;
+                    }
+                    continue;
+                }
+
+                // Remote vessel (other player in the sky or on the pad):
+                t.TargetPos += t.TargetVel * Time.fixedDeltaTime;
+
+                Vector3d currentPos = v.GetWorldPos3D();
+                Vector3d posDiff = t.TargetPos - currentPos;
+                bool dockingActive = IsDockingMagnetActiveBetween(FlightGlobals.ActiveVessel, v);
+
+                if (!dockingActive && posDiff.sqrMagnitude > 2500.0)
+                {
+                    v.SetPosition(t.TargetPos);
+                    v.SetRotation(t.TargetRot, true);
+                }
+                else if (dockingActive)
+                {
+                    // During final docking magnetic capture (<15m), steer gently by velocity so docking ports align and couple cleanly
+                    if (v.rootPart != null && v.rootPart.rb != null && !v.rootPart.rb.isKinematic)
+                    {
+                        v.SetWorldVelocity(t.TargetVel + posDiff * 3.0);
+                    }
+                }
+                else
+                {
+                    float lerpFactor = Mathf.Clamp01(Time.fixedDeltaTime * 15f);
+                    Vector3d newPos = Vector3d.Lerp(currentPos, t.TargetPos, lerpFactor);
+                    Quaternion newRot = Quaternion.Slerp(v.transform.rotation, t.TargetRot, lerpFactor);
+
+                    v.SetPosition(newPos);
+                    v.SetRotation(newRot, true);
+                }
+
+                v.ctrlState.mainThrottle = t.Throttle;
+                if (!dockingActive && v.rootPart != null && v.rootPart.rb != null && !v.rootPart.rb.isKinematic)
+                {
+                    v.SetWorldVelocity(t.TargetVel + posDiff * 4.0);
+                }
+            }
+        }
+
+        private static readonly MethodInfo _addOrbitRendererMethod = typeof(Vessel).GetMethod(
+            "AddOrbitRenderer",
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+
+        private static bool EnsureOrbitRenderer(Vessel v)
+        {
+            if (v == null || !IsSyncableVesselType(v.vesselType)) return false;
+            if (v.orbitRenderer == null && MapView.fetch != null)
+            {
+                try
+                {
+                    _addOrbitRendererMethod?.Invoke(v, null);
+                    return v.orbitRenderer != null;
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        private static bool HasAllPartsLoaded(ConfigNode vesselNode, out string missingPartName)
+        {
+            missingPartName = string.Empty;
+            if (vesselNode == null || PartLoader.LoadedPartsList == null) return true;
+            ConfigNode[] partNodes = vesselNode.GetNodes("PART");
+            for (int i = 0; i < partNodes.Length; i++)
+            {
+                string pName = partNodes[i].GetValue("name");
+                if (string.IsNullOrEmpty(pName)) continue;
+                // KSP part names in ProtoVessel use dots for underscores in AvailablePart.name or direct match
+                if (PartLoader.getPartInfoByName(pName) == null && PartLoader.getPartInfoByName(pName.Replace('_', '.')) == null)
+                {
+                    missingPartName = pName;
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        public void HandleRemoteProtoVessel(VesselProtoPacket protoPkt)
+        {
+            if (protoPkt == null || string.IsNullOrEmpty(protoPkt.VesselId)) return;
+            if (Enum.TryParse(protoPkt.VesselType, out VesselType parsedVt) && !IsSyncableVesselType(parsedVt))
+                return;
+
+            if (_lastProtoModifiedUtc.TryGetValue(protoPkt.VesselId, out double prevUt) && protoPkt.ModifiedUtc > 0 && protoPkt.ModifiedUtc < prevUt - 0.05)
+                return;
+            if (protoPkt.ModifiedUtc > 0)
+                _lastProtoModifiedUtc[protoPkt.VesselId] = protoPkt.ModifiedUtc;
+
+            _applyingRemote = true;
+            try
+            {
+                ConfigNode node = ConfigNode.Parse(protoPkt.ProtoNodeText);
+                if (node == null) return;
+
+                ConfigNode vesselNode = node.GetNode("VESSEL");
+                if (vesselNode == null) vesselNode = node;
+
+                if (!HasAllPartsLoaded(vesselNode, out string missingPart))
+                {
+                    Debug.LogWarning($"[KSPCoop] Skipping vessel '{protoPkt.VesselName}': missing part '{missingPart}' (missing mod/DLC).");
+                    ScreenMessages.PostScreenMessage($"[Co-op] Корабль '{protoPkt.VesselName}' пропущен: отсутствует деталь '{missingPart}' (нет мода/DLC).", 5f, ScreenMessageStyle.UPPER_CENTER);
+                    return;
+                }
+
+                var guid = new Guid(protoPkt.VesselId);
+                Vessel existing = FlightGlobals.Vessels.Find(v => v.id == guid);
+
+                if (existing != null)
+                {
+                    if (FlightGlobals.ActiveVessel == existing && HasAuthority(protoPkt.VesselId))
+                        return;
+
+                    var proto = new ProtoVessel(vesselNode, HighLogic.CurrentGame);
+                    if (Enum.TryParse(protoPkt.VesselType, out VesselType vt) && vt != VesselType.Unknown)
+                    {
+                        proto.vesselType = vt;
+                        existing.vesselType = vt;
+                    }
+                    if (!string.IsNullOrEmpty(proto.landedAt))
+                        _remoteLandedAt[protoPkt.VesselId] = proto.landedAt;
+                    proto.landedAt = string.Empty;
+                    proto.displaylandedAt = string.Empty;
+
+                    bool partCountChanged = existing.loaded && existing.parts != null && proto.protoPartSnapshots != null
+                        && proto.protoPartSnapshots.Count != existing.parts.Count;
+
+                    existing.protoVessel = proto;
+                    if (existing.DiscoveryInfo != null)
+                    {
+                        existing.DiscoveryInfo.SetLevel(DiscoveryLevels.Owned);
+                        existing.DiscoveryInfo.HaveKnowledgeAbout(DiscoveryLevels.Owned);
+                    }
+                    TuneVesselRanges(existing);
+                    EnsureOrbitRenderer(existing);
+                    if (HighLogic.LoadedScene == GameScenes.FLIGHT)
+                    {
+                        if (partCountChanged)
+                        {
+                            try { existing.Unload(); existing.Load(); existing.GoOffRails(); } catch { }
+                        }
+                        else if (!existing.loaded)
+                        {
+                            try { existing.Load(); existing.GoOffRails(); } catch { }
+                        }
+                    }
+                    RefreshTrackingStationList();
+                }
+                else if (HighLogic.CurrentGame?.flightState != null)
+                {
+                    var proto = new ProtoVessel(vesselNode, HighLogic.CurrentGame);
+                    if (Enum.TryParse(protoPkt.VesselType, out VesselType vt) && vt != VesselType.Unknown)
+                    {
+                        proto.vesselType = vt;
+                    }
+                    if (!string.IsNullOrEmpty(proto.landedAt))
+                        _remoteLandedAt[protoPkt.VesselId] = proto.landedAt;
+                    proto.landedAt = string.Empty;
+                    proto.displaylandedAt = string.Empty;
+
+                    if (proto.discoveryInfo == null)
+                    {
+                        var dNode = new ConfigNode("DISCOVERY");
+                        dNode.AddValue("state", (int)DiscoveryLevels.Owned);
+                        dNode.AddValue("lastState", (int)DiscoveryLevels.Owned);
+                        proto.discoveryInfo = dNode;
+                    }
+
+                    HighLogic.CurrentGame.flightState.protoVessels.Add(proto);
+                    proto.Load(HighLogic.CurrentGame.flightState);
+
+                    if (proto.vesselRef != null)
+                    {
+                        Vessel newV = proto.vesselRef;
+                        TuneVesselRanges(newV);
+                        if (vt != VesselType.Unknown) newV.vesselType = vt;
+
+                        if (!FlightGlobals.Vessels.Contains(newV))
+                        {
+                            FlightGlobals.AddVessel(newV);
+                        }
+                        if (newV.DiscoveryInfo != null)
+                        {
+                            newV.DiscoveryInfo.SetLevel(DiscoveryLevels.Owned);
+                            newV.DiscoveryInfo.HaveKnowledgeAbout(DiscoveryLevels.Owned);
+                        }
+
+                        EnsureOrbitRenderer(newV);
+
+                        if (HighLogic.LoadedScene == GameScenes.FLIGHT)
+                        {
+                            try
+                            {
+                                newV.Load();
+                                newV.GoOffRails();
+                            }
+                            catch (Exception ex)
+                            {
+                                Debug.LogWarning($"[KSPCoop] newV.Load warning: {ex.Message}");
+                            }
+                        }
+
+                        GameEvents.onVesselCreate.Fire(newV);
+                    }
+
+                    RefreshTrackingStationList();
+                    if (Time.unscaledTime > SuppressSpawnPopupsUntil)
+                    {
+                        ScreenMessages.PostScreenMessage($"[Co-op] Появился корабль: {protoPkt.VesselName}", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[KSPCoop] Error loading remote proto vessel: {ex.Message}");
+            }
+            finally
+            {
+                _applyingRemote = false;
+            }
+        }
+
+        private static void RefreshTrackingStationList()
+        {
+            if (HighLogic.LoadedScene != GameScenes.TRACKSTATION) return;
+            var st = KSP.UI.Screens.SpaceTracking.Instance;
+            if (st == null) return;
+            try
+            {
+                BindingFlags bf = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+                MethodInfo clearMi = typeof(KSP.UI.Screens.SpaceTracking).GetMethod("ClearUIList", bf);
+                clearMi?.Invoke(st, null);
+                MethodInfo buildMi = typeof(KSP.UI.Screens.SpaceTracking).GetMethod("buildVesselsList", bf);
+                buildMi?.Invoke(st, null);
+            }
+            catch { }
+        }
+
+        public void HandleRemoteVesselRemove(string vesselId, bool isDestroyed = false)
+        {
+            _applyingRemote = true;
+            try
+            {
+                bool wasCoPilot = IsActingAsCoPilotOn(vesselId);
+                if (wasCoPilot)
+                {
+                    _coPilotVesselId = string.Empty;
+                }
+
+                if (Guid.TryParse(vesselId, out Guid guid))
+                {
+                    Vessel v = FlightGlobals.Vessels.Find(x => x.id == guid);
+                    if (v != null)
+                    {
+                        bool isActive = FlightGlobals.ActiveVessel == v;
+                        if (isDestroyed && v.loaded && v.parts != null && v.parts.Count > 0 && (!isActive || wasCoPilot))
+                        {
+                            try { v.parts[0].explode(); } catch { }
+                        }
+
+                        if (!isActive || wasCoPilot)
+                        {
+                            try { v.Die(); } catch { }
+                        }
+                    }
+
+                    if (HighLogic.CurrentGame?.flightState?.protoVessels != null)
+                    {
+                        HighLogic.CurrentGame.flightState.protoVessels.RemoveAll(p => p != null && p.vesselID == guid);
+                    }
+                }
+
+                _interpCache.Remove(vesselId);
+                _authorities.Remove(vesselId);
+                _remoteLandedAt.Remove(vesselId);
+                _remoteOwners.Remove(vesselId);
+                RefreshTrackingStationList();
+
+                if (wasCoPilot)
+                {
+                    OnCoPilotVesselLost?.Invoke(vesselId, isDestroyed);
+                }
+            }
+            finally
+            {
+                _applyingRemote = false;
+            }
+        }
+
+        public void HandleRemoteDockMerge(VesselDockMergePacket pkt)
+        {
+            if (pkt == null || string.IsNullOrEmpty(pkt.SurvivingVesselId) || string.IsNullOrEmpty(pkt.AbsorbedVesselId))
+                return;
+
+            _applyingRemote = true;
+            _dockSuppressUntil = Time.unscaledTime + 3.0f;
+            try
+            {
+                bool wasPilotingAbsorbed = FlightGlobals.ActiveVessel != null && FlightGlobals.ActiveVessel.id.ToString() == pkt.AbsorbedVesselId;
+                bool wasCoPilotingAbsorbed = IsActingAsCoPilotOn(pkt.AbsorbedVesselId);
+
+                // Remove absorbed craft cleanly if still present locally
+                if (Guid.TryParse(pkt.AbsorbedVesselId, out Guid absGuid))
+                {
+                    Vessel absV = FlightGlobals.Vessels.Find(x => x.id == absGuid);
+                    if (absV != null && !wasPilotingAbsorbed)
+                    {
+                        try { absV.Die(); } catch { }
+                    }
+                    if (HighLogic.CurrentGame?.flightState?.protoVessels != null)
+                    {
+                        HighLogic.CurrentGame.flightState.protoVessels.RemoveAll(p => p != null && p.vesselID == absGuid);
+                    }
+                }
+
+                _interpCache.Remove(pkt.AbsorbedVesselId);
+                _authorities.Remove(pkt.AbsorbedVesselId);
+                _remoteLandedAt.Remove(pkt.AbsorbedVesselId);
+                _remoteOwners.Remove(pkt.AbsorbedVesselId);
+
+                // Apply updated merged ProtoVessel for surviving ship
+                if (pkt.MergedProto != null)
+                {
+                    HandleRemoteProtoVessel(pkt.MergedProto);
+                }
+
+                if (wasPilotingAbsorbed || wasCoPilotingAbsorbed)
+                {
+                    if (Guid.TryParse(pkt.SurvivingVesselId, out Guid survGuid))
+                    {
+                        Vessel surv = FlightGlobals.Vessels.Find(x => x.id == survGuid);
+                        if (surv != null)
+                        {
+                            try
+                            {
+                                if (!surv.loaded) surv.Load();
+                                surv.GoOffRails();
+                                FlightGlobals.ForceSetActiveVessel(surv);
+                                FlightCamera.fetch?.SetTargetVessel(surv);
+                            }
+                            catch { }
+                        }
+
+                        if (!HasAuthority(pkt.SurvivingVesselId))
+                        {
+                            SetCoPilotTarget(pkt.SurvivingVesselId);
+                            OnJoinedDockedVesselAsCoPilot?.Invoke(pkt.SurvivingVesselId);
+                        }
+                    }
+                    ScreenMessages.PostScreenMessage("[Co-op] Стыковка завершена! Корабли объединены в единый экипаж.", 4f, ScreenMessageStyle.UPPER_CENTER);
+                }
+
+                RefreshTrackingStationList();
+            }
+            finally
+            {
+                _applyingRemote = false;
+            }
+        }
+
+        public void SendVesselProto(Vessel v)
+        {
+            if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected || v == null) return;
+            // CRITICAL FIX: NEVER broadcast vessels during VAB / SPH building or scene transitions!
+            if (HighLogic.LoadedScene != GameScenes.FLIGHT) return;
+            if (v.state == Vessel.State.DEAD) return;
+            if (!IsSyncableVesselType(v.vesselType)) return;
+
+            string vid = v.id.ToString();
+            if (IsActingAsCoPilotOn(vid)) return;
+
+            VesselProtoPacket vp = BuildVesselProtoPacket(v);
+            byte[] framed = PacketSerializer.SerializeVesselProto(vp);
+            if (framed.Length > PacketSerializer.MaxPacketSize)
+            {
+                Debug.LogWarning($"[KSPCoop] Vessel '{v.vesselName}' proto size ({framed.Length} bytes) exceeds MaxPacketSize!");
+                ScreenMessages.PostScreenMessage($"[Co-op] Корабль '{v.vesselName}' слишком велик для передачи ({framed.Length / (1024 * 1024)} МБ).", 5f, ScreenMessageStyle.UPPER_CENTER);
+                return;
+            }
+            _net.Send(framed);
+        }
+
+        private static VesselProtoPacket BuildVesselProtoPacket(Vessel v)
+        {
+            var node = new ConfigNode("VESSEL");
+            var proto = new ProtoVessel(v);
+            proto.Save(node);
+
+            return new VesselProtoPacket
+            {
+                VesselId = v.id.ToString(),
+                VesselName = v.vesselName,
+                VesselType = v.vesselType.ToString(),
+                ModifiedUtc = Planetarium.GetUniversalTime(),
+                ProtoNodeText = node.ToString()
+            };
+        }
+
+        public void RequestFreshProto(string vesselId)
+        {
+            if (!_net.IsConnected || string.IsNullOrEmpty(vesselId)) return;
+            _net.Send(PacketSerializer.FramePacket(PacketType.VesselProtoRequest, bw =>
+            {
+                PacketSerializer.WriteString(bw, vesselId);
+            }));
+        }
+
+        private void OnVesselCreate(Vessel v)
+        {
+            if (HighLogic.LoadedScene != GameScenes.FLIGHT || v == null) return;
+            if (!IsSyncableVesselType(v.vesselType)) return;
+            TuneVesselRanges(v);
+            // Never send prelaunch background / editor crafts
+            if (v != FlightGlobals.ActiveVessel && v.situation == Vessel.Situations.PRELAUNCH) return;
+            SendVesselProto(v);
+        }
+
+        public static void TuneVesselRanges(Vessel v)
+        {
+            if (v == null || v.vesselRanges == null) return;
+            try
+            {
+                // Extend ranges up to 100km so friend ships, stages, and exhaust plumes stay fully visible in 3D
+                v.vesselRanges.flying.load = 100000f;
+                v.vesselRanges.flying.unload = 105000f;
+                v.vesselRanges.flying.pack = 95000f;
+                v.vesselRanges.flying.unpack = 90000f;
+
+                v.vesselRanges.subOrbital.load = 100000f;
+                v.vesselRanges.subOrbital.unload = 105000f;
+                v.vesselRanges.subOrbital.pack = 95000f;
+                v.vesselRanges.subOrbital.unpack = 90000f;
+
+                v.vesselRanges.orbit.load = 100000f;
+                v.vesselRanges.orbit.unload = 105000f;
+                v.vesselRanges.orbit.pack = 95000f;
+                v.vesselRanges.orbit.unpack = 90000f;
+
+                v.vesselRanges.landed.load = 100000f;
+                v.vesselRanges.landed.unload = 105000f;
+                v.vesselRanges.landed.pack = 95000f;
+                v.vesselRanges.landed.unpack = 90000f;
+            }
+            catch { }
+        }
+
+        private void OnNewVesselFromDecouple(Vessel origin, Vessel newVessel)
+        {
+            if (HighLogic.LoadedScene != GameScenes.FLIGHT || newVessel == null) return;
+            TuneVesselRanges(newVessel);
+            string vid = newVessel.id.ToString();
+            RequestAuthority(vid, true);
+            SendVesselProto(newVessel);
+        }
+
+        private void OnVesselPartCountChanged(Vessel v)
+        {
+            if (HighLogic.LoadedScene != GameScenes.FLIGHT || v == null || !IsSyncableVesselType(v.vesselType)) return;
+            string vid = v.id.ToString();
+            if (HasAuthority(vid) && !IsActingAsCoPilotOn(vid))
+            {
+                // Debounce bursts from multi-part collisions/explosions into a single ProtoVessel sync
+                _pendingProtoSendAt[vid] = Time.unscaledTime + 0.25f;
+            }
+        }
+
+        private void OnCrewOnEva(GameEvents.FromToAction<Part, Part> data)
+        {
+            if (HighLogic.LoadedScene != GameScenes.FLIGHT || !_net.IsConnected) return;
+            Vessel parent = data.from?.vessel;
+            if (parent != null && HasAuthority(parent.id.ToString()))
+                _pendingProtoSendAt[parent.id.ToString()] = Time.unscaledTime + 0.1f;
+        }
+
+        private void OnCrewBoardVessel(GameEvents.FromToAction<Part, Part> data)
+        {
+            if (HighLogic.LoadedScene != GameScenes.FLIGHT || !_net.IsConnected) return;
+            Vessel target = data.to?.vessel;
+            if (target != null && HasAuthority(target.id.ToString()))
+                _pendingProtoSendAt[target.id.ToString()] = Time.unscaledTime + 0.1f;
+        }
+
+        private void OnFlightReady()
+        {
+            if (FlightGlobals.ActiveVessel != null)
+            {
+                TuneVesselRanges(FlightGlobals.ActiveVessel);
+                // Safe launchpad spawn: DO NOT force GoOffRails on PRELAUNCH vessels!
+                // Let KSP's native 2-second physics hold settle the craft onto the pad to prevent explosions!
+                if (FlightGlobals.ActiveVessel.situation != Vessel.Situations.PRELAUNCH)
+                {
+                    FlightGlobals.ActiveVessel.GoOffRails();
+                }
+                FlightGlobals.ActiveVessel.ResumeStaging();
+
+                string vid = FlightGlobals.ActiveVessel.id.ToString();
+                if (IsRemoteOwned(vid) && !IsActingAsCoPilotOn(vid))
+                {
+                    SetCoPilotTarget(vid);
+                    RequestFreshProto(vid);
+                    OnAutoJoinedRemoteVessel?.Invoke(vid);
+                }
+                else if (!IsActingAsCoPilotOn(vid))
+                {
+                    SendVesselProto(FlightGlobals.ActiveVessel);
+                    RequestAuthority(vid, true);
+                }
+            }
+
+            if (FlightGlobals.Vessels != null)
+            {
+                for (int i = 0; i < FlightGlobals.Vessels.Count; i++)
+                {
+                    TuneVesselRanges(FlightGlobals.Vessels[i]);
+                }
+            }
+        }
+
+        private void OnPartCouple(GameEvents.FromToAction<Part, Part> data)
+        {
+            if (!_net.IsConnected || HighLogic.LoadedScene != GameScenes.FLIGHT) return;
+            if (data.from?.vessel != null) _pendingDockVidA = data.from.vessel.id.ToString();
+            if (data.to?.vessel != null) _pendingDockVidB = data.to.vessel.id.ToString();
+            _dockSuppressUntil = Time.unscaledTime + 3.0f;
+        }
+
+        private void OnDockingComplete(GameEvents.FromToAction<Part, Part> data)
+        {
+            if (_applyingRemote || !_net.IsConnected || HighLogic.LoadedScene != GameScenes.FLIGHT) return;
+            Vessel surviving = data.to?.vessel ?? data.from?.vessel;
+            if (surviving == null) return;
+
+            string survId = surviving.id.ToString();
+            string absorbedId = (!string.IsNullOrEmpty(_pendingDockVidA) && _pendingDockVidA != survId)
+                ? _pendingDockVidA
+                : _pendingDockVidB;
+
+            if (string.IsNullOrEmpty(absorbedId) || absorbedId == survId) return;
+            _pendingDockVidA = string.Empty;
+            _pendingDockVidB = string.Empty;
+
+            if (HasAuthority(survId) || HasAuthority(absorbedId) || FlightGlobals.ActiveVessel == surviving)
+            {
+                TuneVesselRanges(surviving);
+                var mergePkt = new VesselDockMergePacket
+                {
+                    SurvivingVesselId = survId,
+                    AbsorbedVesselId = absorbedId,
+                    InitiatorPlayerId = _net.LocalPlayerId,
+                    MergedProto = BuildVesselProtoPacket(surviving)
+                };
+                _net.Send(PacketSerializer.SerializeVesselDockMerge(mergePkt));
+                ScreenMessages.PostScreenMessage($"[Co-op] Корабли состыкованы: {surviving.vesselName}", 3.5f, ScreenMessageStyle.UPPER_CENTER);
+            }
+        }
+
+        private void OnVesselsUndocking(Vessel oldV, Vessel newV)
+        {
+            if (HighLogic.LoadedScene != GameScenes.FLIGHT || !_net.IsConnected) return;
+            if (oldV != null && HasAuthority(oldV.id.ToString()))
+            {
+                SendVesselProto(oldV);
+            }
+            if (newV != null)
+            {
+                TuneVesselRanges(newV);
+                string newVid = newV.id.ToString();
+                if (!HasAuthority(newVid) || IsActingAsCoPilotOn(newVid))
+                {
+                    // Keep co-pilot status clear if separated
+                }
+                else
+                {
+                    RequestAuthority(newVid, true);
+                    SendVesselProto(newV);
+                }
+            }
+        }
+
+        private void OnRevertFlightState(FlightState st)
+        {
+            if (!_net.IsConnected || _isSceneTransitioning) return;
+            Vessel active = FlightGlobals.ActiveVessel;
+            if (active != null)
+            {
+                string vid = active.id.ToString();
+                if (HasAuthority(vid) && !IsActingAsCoPilotOn(vid))
+                {
+                    SendRemoveById(vid, isDestroyed: false);
+                }
+            }
+        }
+
+        private void OnVesselWillDestroy(Vessel v)
+        {
+            if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected || v == null) return;
+            if (HighLogic.LoadedScene != GameScenes.FLIGHT) return;
+            if (Time.unscaledTime < _dockSuppressUntil) return;
+            string vid = v.id.ToString();
+            if (IsActingAsCoPilotOn(vid)) return;
+
+            if (HasAuthority(vid) && IsSyncableVesselType(v.vesselType))
+            {
+                SendRemoveById(vid, isDestroyed: true);
+            }
+        }
+
+        private void OnVesselDestroyed(Vessel v)
+        {
+            if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected || v == null) return;
+            if (HighLogic.LoadedScene != GameScenes.FLIGHT) return;
+            if (Time.unscaledTime < _dockSuppressUntil) return;
+            string vid = v.id.ToString();
+            if (IsActingAsCoPilotOn(vid)) return;
+
+            // Remove if destroyed in flight and we own it!
+            if ((v.state == Vessel.State.DEAD || v == FlightGlobals.ActiveVessel) && HasAuthority(vid) && IsSyncableVesselType(v.vesselType))
+            {
+                SendRemoveById(vid, isDestroyed: true);
+            }
+        }
+
+        private void OnVesselRecovered(ProtoVessel pv, bool quick)
+        {
+            if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected || pv == null) return;
+            string vid = pv.vesselID.ToString();
+            if (IsActingAsCoPilotOn(vid) || !HasAuthority(vid))
+            {
+                ScreenMessages.PostScreenMessage("[Co-op] Вы не можете эвакуировать чужой корабль!", 4f, ScreenMessageStyle.UPPER_CENTER);
+                return;
+            }
+            if (HasAuthority(vid))
+            {
+                SendRemoveById(vid, isDestroyed: false);
+            }
+        }
+
+        private void OnVesselTerminated(ProtoVessel pv)
+        {
+            if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected || pv == null) return;
+            string vid = pv.vesselID.ToString();
+            if (IsActingAsCoPilotOn(vid)) return;
+            if (HasAuthority(vid))
+            {
+                SendRemoveById(vid, isDestroyed: false);
+            }
+        }
+
+        private void SendRemoveById(string vid, bool isDestroyed)
+        {
+            _net.Send(PacketSerializer.FramePacket(PacketType.VesselRemove, bw =>
+            {
+                PacketSerializer.WriteString(bw, vid);
+                bw.Write(isDestroyed);
+            }));
+            _interpCache.Remove(vid);
+            _authorities.Remove(vid);
+            _remoteLandedAt.Remove(vid);
+            _remoteOwners.Remove(vid);
+        }
+    }
+}

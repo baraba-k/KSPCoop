@@ -1,0 +1,126 @@
+using System;
+using System.Text.RegularExpressions;
+
+namespace KSPCoop.Shared
+{
+    /// <summary>
+    /// Утилиты для проверки версии и разбора ответа GitHub Releases API без внешних JSON-библиотек.
+    /// </summary>
+    public static class UpdateVersionHelper
+    {
+        public const string DefaultGitHubRepo = "baraba-k/KSPCoop";
+        public const string ReleaseAssetName = "KSPCoop_Release.zip";
+
+        private static readonly Regex TagNameRegex = new Regex(
+            "\"tag_name\"\\s*:\\s*\"([^\"]+)\"",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        private static readonly Regex AssetUrlRegex = new Regex(
+            "\"browser_download_url\"\\s*:\\s*\"([^\"]*KSPCoop_Release\\.zip)\"",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// Безопасно парсит тег версии вида "v1.0.1", "1.2.3" или "v1.0.1-beta".
+        /// </summary>
+        public static bool TryParseVersion(string tag, out Version version)
+        {
+            version = null;
+            if (string.IsNullOrWhiteSpace(tag))
+            {
+                return false;
+            }
+
+            string clean = tag.Trim();
+            if (clean.StartsWith("v", StringComparison.OrdinalIgnoreCase))
+            {
+                clean = clean.Substring(1);
+            }
+
+            int dashIdx = clean.IndexOf('-');
+            if (dashIdx >= 0)
+            {
+                clean = clean.Substring(0, dashIdx);
+            }
+
+            int plusIdx = clean.IndexOf('+');
+            if (plusIdx >= 0)
+            {
+                clean = clean.Substring(0, plusIdx);
+            }
+
+            clean = clean.Trim();
+            if (string.IsNullOrEmpty(clean))
+            {
+                return false;
+            }
+
+            // System.Version требует минимум Major.Minor
+            if (!clean.Contains("."))
+            {
+                clean += ".0";
+            }
+
+            return Version.TryParse(clean, out version);
+        }
+
+        /// <summary>
+        /// Возвращает true, если remoteTag строго новее currentVersion.
+        /// </summary>
+        public static bool IsNewerVersion(string remoteTag, string currentVersion)
+        {
+            if (!TryParseVersion(remoteTag, out Version remote))
+            {
+                return false;
+            }
+
+            if (!TryParseVersion(currentVersion, out Version current))
+            {
+                return false;
+            }
+
+            // Нормализуем Build/Revision (-1 -> 0), чтобы 1.0 и 1.0.0 считались равными
+            Version normRemote = new Version(
+                remote.Major,
+                remote.Minor,
+                remote.Build < 0 ? 0 : remote.Build,
+                remote.Revision < 0 ? 0 : remote.Revision);
+            Version normCurrent = new Version(
+                current.Major,
+                current.Minor,
+                current.Build < 0 ? 0 : current.Build,
+                current.Revision < 0 ? 0 : current.Revision);
+
+            return normRemote > normCurrent;
+        }
+
+        /// <summary>
+        /// Извлекает tag_name и browser_download_url для KSPCoop_Release.zip из JSON-ответа GitHub Releases API.
+        /// </summary>
+        public static bool ParseGitHubLatestReleaseJson(string json, out string tagName, out string zipDownloadUrl)
+        {
+            tagName = string.Empty;
+            zipDownloadUrl = string.Empty;
+
+            if (string.IsNullOrEmpty(json))
+            {
+                return false;
+            }
+
+            Match tagMatch = TagNameRegex.Match(json);
+            if (!tagMatch.Success)
+            {
+                return false;
+            }
+
+            tagName = tagMatch.Groups[1].Value.Trim();
+
+            Match urlMatch = AssetUrlRegex.Match(json);
+            if (urlMatch.Success)
+            {
+                zipDownloadUrl = urlMatch.Groups[1].Value.Trim();
+            }
+
+            return !string.IsNullOrEmpty(tagName) && !string.IsNullOrEmpty(zipDownloadUrl);
+        }
+    }
+}

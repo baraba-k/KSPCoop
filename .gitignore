@@ -1,0 +1,15 @@
+# Build artifacts
+bin/
+obj/
+deploy/
+*.user
+*.suo
+*.cache
+*.vs/
+.vs/
+*.pdb
+
+# KSP / Local runtime files
+*.log
+*.zip
+KSPCoop_ServerState.dat

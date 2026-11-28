@@ -1,0 +1,59 @@
+using System;
+
+namespace KSPCoop.Shared
+{
+    /// <summary>
+    /// All network packet types exchanged between KSPCoop.Client and KSPCoop.Server.
+    /// </summary>
+    public enum PacketType : byte
+    {
+        // Connection & Session
+        HandshakeRequest = 1,
+        HandshakeResponse = 2,
+        PlayerListUpdate = 3,
+        Ping = 4,
+        Pong = 5,
+        ChatMessage = 6,
+        PlayerSceneUpdate = 7,
+
+        // Career Mode Synchronization
+        CareerFullSnapshot = 10,
+        CareerDelta = 11,
+        CareerChecksum = 12,
+
+        // Universe & Vessels
+        VesselProtoSync = 20,       // Full ConfigNode text of a ProtoVessel
+        VesselRemove = 21,          // Vessel destroyed / recovered / terminated / docked
+        VesselStateUpdate = 22,     // High-frequency kinematics + orbit + resources
+        VesselAuthorityRequest = 23,// Request or release physics authority over a vessel
+        VesselAuthorityUpdate = 24,
+        KerbalRosterSync = 25,
+        UniverseChecksum = 26,      // Periodic vessel-ID + UTC parity check
+        VesselProtoRequest = 27,    // Request fresh ProtoVessel snapshot from owner
+        VesselDockMerge = 28,       // Two vessels docked into one surviving vessel
+
+        // Co-Piloting (Shared Vessel Control)
+        CoPilotJoinVessel = 30,
+        CoPilotInput = 31,
+        CoPilotAction = 32,         // Discrete actions: Stage, Gear, Lights, Brakes, SAS, RCS, ActionGroup
+        CoPilotRoleAssign = 33,
+
+        // Unified UTC Time & Warp Consensus
+        TimeSync = 40,
+        WarpVotePropose = 41,
+        WarpVoteCast = 42,
+        WarpStateUpdate = 43,
+
+        // Quicksave / Quickload & Desync Recovery
+        QuicksaveInitiate = 50,
+        QuicksaveSnapshot = 51,
+        QuickloadInitiate = 52,
+        QuickloadExecute = 53,
+        DesyncAlert = 54,
+        QuicksaveFlushRequest = 55,
+        QuicksaveListResponse = 56,
+
+        // Server Lifecycle
+        ServerShutdown = 90
+    }
+}
