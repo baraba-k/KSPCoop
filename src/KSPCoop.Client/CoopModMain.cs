@@ -1257,9 +1257,24 @@ namespace KSPCoop.Client
                 }
             }
 
-            VesselSync.SetCoPilotTarget(vesselId);
-            VesselSync.RequestFreshProto(vesselId);
-            CoPilotInput.JoinVesselAsCoPilot(vesselId, role);
+            bool hasLivePilot = _players.Exists(p =>
+                p.PlayerId != Net.LocalPlayerId
+                && string.Equals(p.SceneName, "FLIGHT", StringComparison.OrdinalIgnoreCase)
+                && p.ActiveVesselId == vesselId);
+
+            if (hasLivePilot)
+            {
+                VesselSync.SetCoPilotTarget(vesselId);
+                VesselSync.RequestFreshProto(vesselId);
+                CoPilotInput.JoinVesselAsCoPilot(vesselId, role);
+            }
+            else
+            {
+                VesselSync.SetCoPilotTarget(string.Empty);
+                VesselSync.RequestFreshProto(vesselId);
+                VesselSync.RequestAuthority(vesselId, true);
+                CoPilotInput.SetLocalRole(CoPilotRole.Pilot);
+            }
 
             if (HighLogic.LoadedScene == GameScenes.FLIGHT)
             {

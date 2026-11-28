@@ -963,27 +963,25 @@ namespace KSPCoop.Client
                     }
                 }
 
-                // F2 Lag Freeze Guard: if packets stop for > 4s, gently damp velocity instead of letting gravity/PhysX drift
-                if (Time.unscaledTime - t.ReceivedUnscaledTime > 4.0f)
+                // F2 Stale Telemetry Guard: if no live packets for > 2.5s (pilot exited to Tracking Station or lagged out),
+                // NEVER apply stale position or halve orbital velocity! Release Co-Pilot lock or put remote craft on rails.
+                if (Time.unscaledTime - t.ReceivedUnscaledTime > 2.5f)
                 {
-                    if (v.loaded && !v.packed)
+                    if (isActive && IsActingAsCoPilotOn(vid))
                     {
-                        v.IgnoreGForces(10);
-                        Vector3d freezePos = t.GetWorldPos();
-                        Vector3d frameVel = t.Body != null ? t.Body.getRFrmVel(freezePos) : Vector3d.zero;
-                        bool airborne = t.Situation == "FLYING" || t.Situation == "SUB_ORBITAL" || t.Situation == "ORBITING" || t.Situation == "ESCAPING";
-                        v.SetWorldVelocity(airborne ? (t.GetWorldSrfVel() * 0.5 + frameVel) : frameVel);
+                        _coPilotVesselId = string.Empty;
                         if (v.parts != null)
                         {
                             for (int i = 0; i < v.parts.Count; i++)
                             {
                                 if (v.parts[i]?.rb != null)
-                                {
-                                    v.parts[i].rb.useGravity = false;
-                                    v.parts[i].rb.angularVelocity = Vector3.zero;
-                                }
+                                    v.parts[i].rb.useGravity = true;
                             }
                         }
+                    }
+                    else if (!isActive && !v.packed)
+                    {
+                        try { v.GoOnRails(); } catch { }
                     }
                     continue;
                 }
