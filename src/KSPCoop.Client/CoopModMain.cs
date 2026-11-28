@@ -644,8 +644,16 @@ namespace KSPCoop.Client
             VesselSync?.FixedUpdate();
         }
 
+        private static bool IsGameLoading =>
+            HighLogic.LoadedScene == GameScenes.LOADING || HighLogic.LoadedScene == GameScenes.LOADINGBUFFER;
+
         private void StartEmbeddedServerAndJoin()
         {
+            if (IsGameLoading)
+            {
+                _statusMessage = CoopL10n.Tr("GAME_LOADING_WAIT");
+                return;
+            }
             _hostPort = (_hostPort ?? "").Trim();
             _hostBindIp = (_hostBindIp ?? "").Trim();
             if (string.IsNullOrEmpty(_playerName)) _playerName = "Pilot";
@@ -1029,7 +1037,11 @@ namespace KSPCoop.Client
             GUILayout.FlexibleSpace();
             if (Updater != null)
             {
-                if (Updater.UpdateAvailable && !Updater.IsDownloading)
+                if (IsGameLoading)
+                {
+                    GUILayout.Label($"<color=yellow>{CoopL10n.Tr("GAME_LOADING_WAIT")}</color>", GUI.skin.label);
+                }
+                else if (Updater.UpdateAvailable && !Updater.IsDownloading)
                 {
                     GUI.backgroundColor = Color.green;
                     if (GUILayout.Button(CoopL10n.Tr("BTN_UPDATE_AVAILABLE", Updater.LatestVersion), GUILayout.Height(28)))
@@ -1164,10 +1176,17 @@ namespace KSPCoop.Client
             if (newHostPass != _hostPassword) { _hostPassword = newHostPass; SaveSettings(); }
 
             GUILayout.Space(8);
+            bool canHost = !IsGameLoading;
+            if (!canHost)
+            {
+                GUILayout.Label($"<color=yellow>{CoopL10n.Tr("GAME_LOADING_WAIT")}</color>");
+            }
+            GUI.enabled = canHost;
             if (GUILayout.Button(CoopL10n.Tr("BTN_START_SERVER"), GUILayout.Height(32)))
             {
                 StartEmbeddedServerAndJoin();
             }
+            GUI.enabled = true;
         }
 
         private void DrawJoinSetup()

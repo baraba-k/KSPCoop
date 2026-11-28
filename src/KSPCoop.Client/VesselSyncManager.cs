@@ -31,6 +31,8 @@ namespace KSPCoop.Client
             new Dictionary<string, (float, int)>();
         private readonly Dictionary<string, Vessel.Situations> _lastSentSituation =
             new Dictionary<string, Vessel.Situations>();
+        private readonly Dictionary<string, (double sma, double ecc, double inc, float time)> _lastOrbitSync =
+            new Dictionary<string, (double, double, double, float)>();
 
         public float SuppressSpawnPopupsUntil { get; set; } = 0f;
 
@@ -676,36 +678,48 @@ namespace KSPCoop.Client
                 RefreshTrackingStationList();
             }
 
-            // 3. Orbit math for Tracking Station & Map View
+            // 3. Orbit math for Tracking Station & Map View (throttled when coasting to prevent trajectory flickering!)
             bool isFlightOrOrbit = sit == Vessel.Situations.FLYING || sit == Vessel.Situations.SUB_ORBITAL || sit == Vessel.Situations.ORBITING || sit == Vessel.Situations.ESCAPING;
             if (isFlightOrOrbit && v.orbit != null && IsValidOrbit(pkt.SemiMajorAxis, pkt.Eccentricity, pkt.Inclination, pkt.LongitudeOfAscendingNode, pkt.ArgumentOfPeriapsis, pkt.MeanAnomalyAtEpoch, pkt.Epoch))
             {
-                v.orbit.SetOrbit(
-                    pkt.Inclination,
-                    pkt.Eccentricity,
-                    pkt.SemiMajorAxis,
-                    pkt.LongitudeOfAscendingNode,
-                    pkt.ArgumentOfPeriapsis,
-                    pkt.MeanAnomalyAtEpoch,
-                    pkt.Epoch,
-                    body);
+                float nowOrb = Time.unscaledTime;
+                bool shouldUpdateOrbit = !_lastOrbitSync.TryGetValue(pkt.VesselId, out var prevOrb)
+                    || pkt.MainThrottle > 0.01f
+                    || (nowOrb - prevOrb.time) >= 1.5f
+                    || Math.Abs(pkt.SemiMajorAxis - prevOrb.sma) > Math.Max(50.0, Math.Abs(prevOrb.sma) * 0.001)
+                    || Math.Abs(pkt.Eccentricity - prevOrb.ecc) > 0.001
+                    || Math.Abs(pkt.Inclination - prevOrb.inc) > 0.05;
 
-                if (v.protoVessel != null)
+                if (shouldUpdateOrbit)
                 {
-                    v.protoVessel.orbitSnapShot = new OrbitSnapshot(v.orbit);
-                }
+                    _lastOrbitSync[pkt.VesselId] = (pkt.SemiMajorAxis, pkt.Eccentricity, pkt.Inclination, nowOrb);
+                    v.orbit.SetOrbit(
+                        pkt.Inclination,
+                        pkt.Eccentricity,
+                        pkt.SemiMajorAxis,
+                        pkt.LongitudeOfAscendingNode,
+                        pkt.ArgumentOfPeriapsis,
+                        pkt.MeanAnomalyAtEpoch,
+                        pkt.Epoch,
+                        body);
 
-                if (v.orbitDriver != null)
-                {
-                    if (v.orbitDriver.updateMode == OrbitDriver.UpdateMode.IDLE)
-                        v.orbitDriver.SetOrbitMode(OrbitDriver.UpdateMode.UPDATE);
-                    v.orbitDriver.updateFromParameters();
-
-                    if (!v.loaded)
+                    if (v.protoVessel != null)
                     {
-                        Vector3d orbWorld = body.position + v.orbit.getRelativePositionAtUT(Planetarium.GetUniversalTime()).xzy;
-                        if (IsValidVector3d(orbWorld))
-                            v.SetPosition(orbWorld);
+                        v.protoVessel.orbitSnapShot = new OrbitSnapshot(v.orbit);
+                    }
+
+                    if (v.orbitDriver != null)
+                    {
+                        if (v.orbitDriver.updateMode == OrbitDriver.UpdateMode.IDLE)
+                            v.orbitDriver.SetOrbitMode(OrbitDriver.UpdateMode.UPDATE);
+                        v.orbitDriver.updateFromParameters();
+
+                        if (!v.loaded)
+                        {
+                            Vector3d orbWorld = body.position + v.orbit.getRelativePositionAtUT(Planetarium.GetUniversalTime()).xzy;
+                            if (IsValidVector3d(orbWorld))
+                                v.SetPosition(orbWorld);
+                        }
                     }
                 }
             }
@@ -1246,6 +1260,7 @@ namespace KSPCoop.Client
                     bool partCountChanged = existing.loaded && existing.parts != null && proto.protoPartSnapshots != null
                         && proto.protoPartSnapshots.Count != existing.parts.Count;
 
+                    proto.vesselRef = existing;
                     existing.protoVessel = proto;
                     if (existing.DiscoveryInfo != null)
                     {
@@ -1691,7 +1706,14 @@ namespace KSPCoop.Client
             if (active != null)
             {
                 string vid = active.id.ToString();
-                if (HasAuthority(vid) && !IsActingAsCoPilotOn(vid))
+                _interpCache.Remove(vid);
+                _lastSentSituation.Remove(vid);
+                _lastOrbitSync.Remove(vid);
+                if (IsActingAsCoPilotOn(vid))
+                {
+                    _coPilotVesselId = string.Empty;
+                }
+                else if (HasAuthority(vid))
                 {
                     SendRemoveById(vid, isDestroyed: false);
                 }

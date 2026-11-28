@@ -1463,6 +1463,17 @@ namespace KSPCoop.Client
                 "ネットワークエラー ({0}): {1}",
                 "网络错误 ({0}): {1}",
                 "Erro de rede ({0}): {1}");
+
+            Set("GAME_LOADING_WAIT",
+                "Wait, the game is still loading...",
+                "Подождите, игра ещё загружается...",
+                "Espera, el juego aún se está cargando...",
+                "Warte, das Spiel lädt noch...",
+                "Patientez, le jeu est en cours de chargement...",
+                "Attendi, il gioco si sta ancora caricando...",
+                "ゲームのロード中です。お待ちください...",
+                "游戏仍在加载中，请稍候...",
+                "Aguarde, o jogo ainda está carregando...");
         }
     }
 }
