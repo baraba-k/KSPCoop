@@ -32,6 +32,9 @@ namespace KSPCoop.Client
         private string[] _cachedTabTitles;
         private string[] _cachedNetworkModeTitles;
         private GUIStyle _updateButtonStyle;
+        private GUIStyle _wrappedLabelStyle;
+        private string _pendingBoardVesselId = string.Empty;
+        private CoPilotRole _pendingBoardRole = CoPilotRole.Observer;
 
         private string[] TabTitles
         {
@@ -230,6 +233,21 @@ namespace KSPCoop.Client
             {
                 CoPilotInput.JoinVesselAsCoPilot(vid, CoPilotRole.Observer);
                 ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_JOINED_OBSERVER"), 4f, ScreenMessageStyle.UPPER_CENTER);
+            };
+            VesselSync.OnLocalPilotReady = () =>
+            {
+                CoPilotInput.SetLocalRole(CoPilotRole.Pilot);
+                CoPilotInput.RemoveCoPilotLocks();
+            };
+            VesselSync.OnProtoArrived = vid =>
+            {
+                if (!string.IsNullOrEmpty(_pendingBoardVesselId) && _pendingBoardVesselId == vid)
+                {
+                    string target = _pendingBoardVesselId;
+                    CoPilotRole targetRole = _pendingBoardRole;
+                    _pendingBoardVesselId = string.Empty;
+                    SwitchToVesselAsCoPilot(target, targetRole);
+                }
             };
 
             _statusMessage = CoopL10n.Tr("STATUS_NOT_CONNECTED");
@@ -1051,20 +1069,24 @@ namespace KSPCoop.Client
 
             if (!string.IsNullOrEmpty(_editorLaunchBlockedBy) && HighLogic.LoadedSceneIsEditor)
             {
-                Rect warnRect = new Rect(Screen.width / 2 - 260, 48, 520, 56);
+                if (_wrappedLabelStyle == null)
+                    _wrappedLabelStyle = new GUIStyle(GUI.skin.label) { wordWrap = true };
+                Rect warnRect = new Rect(Screen.width / 2 - 290, 48, 580, 76);
                 GUI.Box(warnRect, GUIContent.none);
                 GUILayout.BeginArea(warnRect);
-                GUILayout.Label(CoopL10n.Tr("LAUNCH_BLOCKED_TITLE", _editorLaunchBlockedBy), GUI.skin.label);
-                GUILayout.Label(CoopL10n.Tr("LAUNCH_BLOCKED_SUB"), GUI.skin.label);
+                GUILayout.Label(CoopL10n.Tr("LAUNCH_BLOCKED_TITLE", _editorLaunchBlockedBy), _wrappedLabelStyle);
+                GUILayout.Label(CoopL10n.Tr("LAUNCH_BLOCKED_SUB"), _wrappedLabelStyle);
                 GUILayout.EndArea();
             }
 
             if (Net != null && Net.IsConnected && HighLogic.LoadedScene == GameScenes.FLIGHT && FlightDriver.Pause)
             {
-                Rect pauseRect = new Rect(Screen.width / 2 - 230, 110, 460, 32);
+                if (_wrappedLabelStyle == null)
+                    _wrappedLabelStyle = new GUIStyle(GUI.skin.label) { wordWrap = true };
+                Rect pauseRect = new Rect(Screen.width / 2 - 270, 110, 540, 48);
                 GUI.Box(pauseRect, GUIContent.none);
                 GUILayout.BeginArea(pauseRect);
-                GUILayout.Label(CoopL10n.Tr("PAUSE_LOCAL_WARNING"), GUI.skin.label);
+                GUILayout.Label(CoopL10n.Tr("PAUSE_LOCAL_WARNING"), _wrappedLabelStyle);
                 GUILayout.EndArea();
             }
         }
@@ -1096,9 +1118,13 @@ namespace KSPCoop.Client
                     GUI.backgroundColor = Color.green;
                     if (_updateButtonStyle == null)
                     {
-                        _updateButtonStyle = new GUIStyle(GUI.skin.button) { wordWrap = true };
+                        _updateButtonStyle = new GUIStyle(GUI.skin.button)
+                        {
+                            wordWrap = true,
+                            padding = new RectOffset(8, 8, 6, 6)
+                        };
                     }
-                    if (GUILayout.Button(CoopL10n.Tr("BTN_UPDATE_AVAILABLE", Updater.LatestVersion), _updateButtonStyle, GUILayout.MaxWidth(396), GUILayout.MinHeight(28)))
+                    if (GUILayout.Button(CoopL10n.Tr("BTN_UPDATE_AVAILABLE", Updater.LatestVersion), _updateButtonStyle, GUILayout.MaxWidth(396), GUILayout.Height(44)))
                     {
                         Updater.StartDownloadAndApply(true);
                     }
@@ -1399,11 +1425,15 @@ namespace KSPCoop.Client
 
             if (vesselIdx >= 0)
             {
+                _pendingBoardVesselId = string.Empty;
                 ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_LOADING_CREW_VESSEL"), 4f, ScreenMessageStyle.UPPER_CENTER);
                 FlightDriver.StartAndFocusVessel(HighLogic.CurrentGame, vesselIdx);
             }
             else
             {
+                _pendingBoardVesselId = vesselId;
+                _pendingBoardRole = role;
+                VesselSync.RequestFreshProto(vesselId);
                 ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_VESSEL_SYNCING"), 4f, ScreenMessageStyle.UPPER_CENTER);
             }
         }
@@ -1501,11 +1531,13 @@ namespace KSPCoop.Client
         {
             var ws = TimeSync.CurrentWarpState;
             float proposedRate = WarpConsensusManager.GetRate(ws.ProposedWarpIndex, ws.ProposedIsPhysicsWarp);
-            Rect voteRect = new Rect(Screen.width / 2 - 210, 40, 420, 115);
+            if (_wrappedLabelStyle == null)
+                _wrappedLabelStyle = new GUIStyle(GUI.skin.label) { wordWrap = true };
+            Rect voteRect = new Rect(Screen.width / 2 - 240, 40, 480, 134);
             GUI.Box(voteRect, GUIContent.none);
             GUILayout.BeginArea(voteRect);
-            GUILayout.Label(CoopL10n.Tr("WARP_VOTE_TITLE", ws.ProposerPlayerId, proposedRate), GUI.skin.label);
-            GUILayout.Label(CoopL10n.Tr("WARP_VOTES", ws.VotesFor, ws.VotesRequired), GUI.skin.label);
+            GUILayout.Label(CoopL10n.Tr("WARP_VOTE_TITLE", ws.ProposerPlayerId, proposedRate), _wrappedLabelStyle);
+            GUILayout.Label(CoopL10n.Tr("WARP_VOTES", ws.VotesFor, ws.VotesRequired), _wrappedLabelStyle);
             GUILayout.BeginHorizontal();
             if (GUILayout.Button(CoopL10n.Tr("WARP_ACCEPT"), GUILayout.Height(35))) TimeSync.CastVote(true);
             if (GUILayout.Button(CoopL10n.Tr("WARP_DECLINE"), GUILayout.Height(35))) TimeSync.CastVote(false);

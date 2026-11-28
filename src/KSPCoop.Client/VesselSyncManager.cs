@@ -726,6 +726,11 @@ namespace KSPCoop.Client
                 RefreshTrackingStationList();
             }
 
+            if (v.orbitDriver != null && v.orbitDriver.referenceBody != body)
+            {
+                v.orbitDriver.referenceBody = body;
+            }
+
             // 3. Orbit math for Tracking Station & Map View (throttled when coasting to prevent trajectory flickering!)
             bool isFlightOrOrbit = sit == Vessel.Situations.FLYING || sit == Vessel.Situations.SUB_ORBITAL || sit == Vessel.Situations.ORBITING || sit == Vessel.Situations.ESCAPING;
             if (isFlightOrOrbit && v.orbit != null && pkt.SemiMajorAxis > 100.0 && IsValidOrbit(pkt.SemiMajorAxis, pkt.Eccentricity, pkt.Inclination, pkt.LongitudeOfAscendingNode, pkt.ArgumentOfPeriapsis, pkt.MeanAnomalyAtEpoch, pkt.Epoch))
@@ -795,6 +800,19 @@ namespace KSPCoop.Client
                     {
                         v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.OFF;
                     }
+                }
+            }
+            else if (v.orbitDriver != null)
+            {
+                // Flying with sub-100m SMA or invalid initial orbit: keep surface-derived pos updated so Tracking Station doesn't lose the craft
+                if (v.orbitDriver.updateMode == OrbitDriver.UpdateMode.IDLE)
+                    v.orbitDriver.SetOrbitMode(OrbitDriver.UpdateMode.UPDATE);
+                Vector3d relSrfPos = body.GetRelSurfacePosition(v.latitude, v.longitude, v.altitude);
+                if (IsValidVector3d(relSrfPos))
+                {
+                    v.orbitDriver.pos = relSrfPos.xzy;
+                    if (!v.loaded)
+                        v.SetPosition(body.position + relSrfPos);
                 }
             }
 
@@ -962,6 +980,8 @@ namespace KSPCoop.Client
         public Action<string, bool> OnCoPilotVesselLost { get; set; }
         public Action<string> OnJoinedDockedVesselAsCoPilot { get; set; }
         public Action<string> OnAutoJoinedRemoteVessel { get; set; }
+        public Action OnLocalPilotReady { get; set; }
+        public Action<string> OnProtoArrived { get; set; }
 
         private static bool IsDockingMagnetActiveBetween(Vessel a, Vessel b)
         {
@@ -1138,7 +1158,8 @@ namespace KSPCoop.Client
 
                 if (isActive && IsActingAsCoPilotOn(vid))
                 {
-                    // Co-Pilot on active vessel: use kinematic parts so PhysX joints & Krakensbane NEVER explode or runaway-accelerate!
+                    // Co-Pilot on active vessel: NEVER set rb.isKinematic=true on ActiveVessel (breaks KSP FlightIntegrator/camera/ocean!).
+                    // Keep dynamic rigidbodies with gravity disabled, zero angular velocity, and pure obt_velocity matching.
                     v.IgnoreGForces(10);
                     if (Enum.TryParse(t.Situation, out Vessel.Situations targetSit))
                         v.situation = targetSit;
@@ -1155,7 +1176,21 @@ namespace KSPCoop.Client
                         }
                     }
 
-                    SetVesselPartsKinematic(v, true);
+                    if (v.parts != null)
+                    {
+                        for (int i = 0; i < v.parts.Count; i++)
+                        {
+                            Part p = v.parts[i];
+                            if (p == null) continue;
+                            if (p.rb != null)
+                            {
+                                p.rb.isKinematic = false;
+                                p.rb.useGravity = false;
+                                p.rb.angularVelocity = Vector3.zero;
+                            }
+                            p.crashTolerance = float.MaxValue;
+                        }
+                    }
 
                     Vector3d curPos = v.GetWorldPos3D();
                     Vector3d posError = targetWorldPos - curPos;
@@ -1167,7 +1202,10 @@ namespace KSPCoop.Client
                     }
                     else
                     {
-                        v.SetPosition(Vector3d.Lerp(curPos, targetWorldPos, 0.35));
+                        if (posError.sqrMagnitude > 2.25)
+                        {
+                            v.SetPosition(Vector3d.Lerp(curPos, targetWorldPos, 0.25));
+                        }
                         v.SetRotation(Quaternion.Slerp(v.transform.rotation, targetWorldRot, 0.35f), false);
                     }
                     v.SetWorldVelocity(targetWorldVel);
@@ -1342,10 +1380,11 @@ namespace KSPCoop.Client
                     EnsureOrbitRenderer(existing);
                     if (HighLogic.LoadedScene == GameScenes.FLIGHT && partCountChanged && FlightGlobals.ActiveVessel != null
                         && existing.mainBody == FlightGlobals.ActiveVessel.mainBody
-                        && (existing.GetWorldPos3D() - FlightGlobals.ActiveVessel.GetWorldPos3D()).sqrMagnitude <= 5000.0 * 5000.0)
+                        && (existing == FlightGlobals.ActiveVessel || (existing.GetWorldPos3D() - FlightGlobals.ActiveVessel.GetWorldPos3D()).sqrMagnitude <= 5000.0 * 5000.0))
                     {
                         try { existing.Unload(); existing.Load(); } catch { }
                     }
+                    OnProtoArrived?.Invoke(protoPkt.VesselId);
                 }
                 else if (HighLogic.CurrentGame?.flightState != null)
                 {
@@ -1418,6 +1457,7 @@ namespace KSPCoop.Client
                     {
                         RefreshTrackingStationList();
                     }
+                    OnProtoArrived?.Invoke(protoPkt.VesselId);
                     if (Time.unscaledTime > SuppressSpawnPopupsUntil)
                     {
                         ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_VESSEL_APPEARED", protoPkt.VesselName), 4f, ScreenMessageStyle.UPPER_CENTER);
@@ -1735,6 +1775,9 @@ namespace KSPCoop.Client
                 }
                 else if (!IsActingAsCoPilotOn(vid))
                 {
+                    _coPilotVesselId = string.Empty;
+                    SetVesselPartsKinematic(FlightGlobals.ActiveVessel, false);
+                    OnLocalPilotReady?.Invoke();
                     SendVesselProto(FlightGlobals.ActiveVessel);
                     RequestAuthority(vid, true);
                 }
