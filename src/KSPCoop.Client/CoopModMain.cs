@@ -417,6 +417,13 @@ namespace KSPCoop.Client
         {
             _transitioningToCareer = false;
             TimeSync?.ResetSceneState();
+            if (scene != GameScenes.FLIGHT)
+            {
+                CoPilotInput?.LeaveCurrentVessel();
+                CoPilotInput?.SetLocalRole(CoPilotRole.Pilot);
+                UnlockControls();
+                _pendingBoardVesselId = string.Empty;
+            }
             if (scene == GameScenes.MAINMENU || HighLogic.CurrentGame == null)
                 return;
 

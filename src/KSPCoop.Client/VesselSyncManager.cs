@@ -161,6 +161,8 @@ namespace KSPCoop.Client
         private void OnSceneLoadRequested(GameScenes scene)
         {
             _isSceneTransitioning = true;
+            _coPilotVesselId = string.Empty;
+            _authorityRequested.Clear();
         }
 
         private void OnLevelLoaded(GameScenes scene)
@@ -637,6 +639,7 @@ namespace KSPCoop.Client
             if (IsFinite(pkt.Latitude)) v.latitude = pkt.Latitude;
             if (IsFinite(pkt.Longitude)) v.longitude = pkt.Longitude;
             if (IsFinite(pkt.Altitude)) v.altitude = pkt.Altitude;
+            bool situationChanged = v.situation != sit;
             v.situation = sit;
             v.Landed = (sit == Vessel.Situations.LANDED || sit == Vessel.Situations.PRELAUNCH);
             v.Splashed = (sit == Vessel.Situations.SPLASHED);
@@ -683,7 +686,7 @@ namespace KSPCoop.Client
                 {
                     Part p = v.parts[i];
                     if (p == null || p.Modules == null) continue;
-                    bool stageActive = p.inverseStage >= pkt.CurrentStage;
+                    bool stageActive = isCoPilot ? (p.inverseStage == pkt.CurrentStage) : (p.inverseStage >= pkt.CurrentStage);
                     for (int m = 0; m < p.Modules.Count; m++)
                     {
                         if (p.Modules[m] is ModuleEngines me)
@@ -721,7 +724,7 @@ namespace KSPCoop.Client
                 v.DiscoveryInfo.HaveKnowledgeAbout(DiscoveryLevels.Owned);
             }
             bool addedRenderer = EnsureOrbitRenderer(v);
-            if (addedRenderer && HighLogic.LoadedScene == GameScenes.TRACKSTATION)
+            if ((addedRenderer || situationChanged) && HighLogic.LoadedScene == GameScenes.TRACKSTATION)
             {
                 RefreshTrackingStationList();
             }
@@ -1197,18 +1200,24 @@ namespace KSPCoop.Client
 
                     if (posError.sqrMagnitude > 625.0)
                     {
+                        try { v.GoOnRails(); } catch { }
                         v.SetPosition(targetWorldPos);
                         v.SetRotation(targetWorldRot, false);
+                        v.SetWorldVelocity(targetWorldVel);
+                        if (posError.sqrMagnitude > 250000.0)
+                        {
+                            try { FloatingOrigin.SetOffset(targetWorldPos); } catch { }
+                        }
+                        try { v.GoOffRails(); } catch { }
                     }
                     else
                     {
-                        if (posError.sqrMagnitude > 2.25)
-                        {
-                            v.SetPosition(Vector3d.Lerp(curPos, targetWorldPos, 0.25));
-                        }
                         v.SetRotation(Quaternion.Slerp(v.transform.rotation, targetWorldRot, 0.35f), false);
+                        Vector3d corr = posError * 1.5;
+                        if (corr.sqrMagnitude > 400.0)
+                            corr = corr.normalized * 20.0;
+                        v.SetWorldVelocity(targetWorldVel + corr);
                     }
-                    v.SetWorldVelocity(targetWorldVel);
 
                     if (IsLocalCoPilotAdjustingThrottle == null || !IsLocalCoPilotAdjustingThrottle())
                     {
@@ -1366,10 +1375,14 @@ namespace KSPCoop.Client
                     bool partCountChanged = existing.loaded && existing.parts != null && proto.protoPartSnapshots != null
                         && proto.protoPartSnapshots.Count != existing.parts.Count;
 
-                    if (HighLogic.LoadedScene != GameScenes.TRACKSTATION)
+                    proto.vesselRef = existing;
+                    existing.protoVessel = proto;
+                    if (HighLogic.CurrentGame?.flightState?.protoVessels != null)
                     {
-                        proto.vesselRef = existing;
-                        existing.protoVessel = proto;
+                        var pList = HighLogic.CurrentGame.flightState.protoVessels;
+                        int pIdx = pList.FindIndex(x => x != null && x.vesselID == guid);
+                        if (pIdx >= 0) pList[pIdx] = proto;
+                        else pList.Add(proto);
                     }
                     if (existing.DiscoveryInfo != null)
                     {
@@ -1378,11 +1391,23 @@ namespace KSPCoop.Client
                     }
                     TuneVesselRanges(existing);
                     EnsureOrbitRenderer(existing);
+                    if (HighLogic.LoadedScene == GameScenes.TRACKSTATION)
+                    {
+                        RefreshTrackingStationList();
+                    }
                     if (HighLogic.LoadedScene == GameScenes.FLIGHT && partCountChanged && FlightGlobals.ActiveVessel != null
                         && existing.mainBody == FlightGlobals.ActiveVessel.mainBody
                         && (existing == FlightGlobals.ActiveVessel || (existing.GetWorldPos3D() - FlightGlobals.ActiveVessel.GetWorldPos3D()).sqrMagnitude <= 5000.0 * 5000.0))
                     {
-                        try { existing.Unload(); existing.Load(); } catch { }
+                        _lastAppliedEngineState.Remove(protoPkt.VesselId);
+                        try
+                        {
+                            existing.GoOnRails();
+                            existing.Unload();
+                            existing.Load();
+                            existing.GoOffRails();
+                        }
+                        catch { }
                     }
                     OnProtoArrived?.Invoke(protoPkt.VesselId);
                 }
@@ -1778,6 +1803,12 @@ namespace KSPCoop.Client
                     _coPilotVesselId = string.Empty;
                     SetVesselPartsKinematic(FlightGlobals.ActiveVessel, false);
                     OnLocalPilotReady?.Invoke();
+                    try
+                    {
+                        if (FlightCamera.fetch != null)
+                            FlightCamera.fetch.SetTargetVessel(FlightGlobals.ActiveVessel);
+                    }
+                    catch { }
                     SendVesselProto(FlightGlobals.ActiveVessel);
                     RequestAuthority(vid, true);
                 }
