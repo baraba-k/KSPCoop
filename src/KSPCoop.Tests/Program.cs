@@ -1003,9 +1003,9 @@ namespace KSPCoop.Tests
                     });
                     s1.Write(scFlight, 0, scFlight.Length);
 
-                    // Send UT=100 then stale UT=95 -> UT=95 must be rejected by server!
-                    byte[] vsNew = PacketSerializer.SerializeVesselState(new VesselStatePacket { VesselId = "orb-1", VesselName = "Orbiter", OwnerPlayerId = 1, UniversalTime = 100.0, Situation = "ORBITING" });
-                    byte[] vsStale = PacketSerializer.SerializeVesselState(new VesselStatePacket { VesselId = "orb-1", VesselName = "Orbiter", OwnerPlayerId = 1, UniversalTime = 95.0, Situation = "ORBITING" });
+                    // Send SequenceNumber=10, UT=100 then stale SequenceNumber=9, UT=100 -> must be rejected by server!
+                    byte[] vsNew = PacketSerializer.SerializeVesselState(new VesselStatePacket { VesselId = "orb-1", VesselName = "Orbiter", OwnerPlayerId = 1, SequenceNumber = 10, UniversalTime = 100.0, Situation = "ORBITING" });
+                    byte[] vsStale = PacketSerializer.SerializeVesselState(new VesselStatePacket { VesselId = "orb-1", VesselName = "Orbiter", OwnerPlayerId = 1, SequenceNumber = 9, UniversalTime = 100.0, Situation = "ORBITING" });
                     s1.Write(vsNew, 0, vsNew.Length);
                     s1.Write(vsStale, 0, vsStale.Length);
                     System.Threading.Thread.Sleep(60);

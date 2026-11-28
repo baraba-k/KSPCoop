@@ -25,7 +25,7 @@ namespace KSPCoop.Shared
     public static class PacketSerializer
     {
         public const int MaxPacketSize = 16 * 1024 * 1024; // 16 MB for full Career/Vessel ConfigNode snapshots
-        public const int ProtocolVersion = 4;
+        public const int ProtocolVersion = 5;
 
         public static byte[] FramePacket(PacketType type, Action<BinaryWriter> writePayload)
         {
@@ -524,6 +524,7 @@ namespace KSPCoop.Shared
                 WriteString(bw, v.VesselId);
                 WriteString(bw, v.VesselName);
                 bw.Write(v.OwnerPlayerId);
+                bw.Write(v.SequenceNumber);
                 bw.Write(v.UniversalTime);
                 bw.Write(v.MissionTime);
                 bw.Write((byte)v.SyncMode);
@@ -571,6 +572,7 @@ namespace KSPCoop.Shared
                     VesselId = br.ReadString(),
                     VesselName = br.ReadString(),
                     OwnerPlayerId = br.ReadInt32(),
+                    SequenceNumber = br.ReadInt64(),
                     UniversalTime = br.ReadDouble(),
                     MissionTime = br.ReadDouble(),
                     SyncMode = (VesselSyncMode)br.ReadByte(),

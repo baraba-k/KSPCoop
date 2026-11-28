@@ -1084,7 +1084,8 @@ namespace KSPCoop.Shared
                 }
                 if (_vesselStates.TryGetValue(state.VesselId, out var prevState)
                     && prevState.OwnerPlayerId == session.PlayerId
-                    && state.UniversalTime < prevState.UniversalTime - 0.05)
+                    && ((state.SequenceNumber > 0 && prevState.SequenceNumber > 0 && state.SequenceNumber <= prevState.SequenceNumber)
+                        || state.UniversalTime < prevState.UniversalTime - 0.05))
                 {
                     return;
                 }

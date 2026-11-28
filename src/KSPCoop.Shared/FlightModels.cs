@@ -190,6 +190,7 @@ namespace KSPCoop.Shared
         public string VesselId;
         public string VesselName;
         public int OwnerPlayerId;
+        public long SequenceNumber;
         public double UniversalTime;
         public double MissionTime;
         public VesselSyncMode SyncMode;

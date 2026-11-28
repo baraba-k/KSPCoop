@@ -48,6 +48,8 @@ namespace KSPCoop.Client
             public Vector3d BodyRelPos;
             public Quaternion BodyRelRot;
             public Vector3d BodyRelVel;
+            public int OwnerPlayerId;
+            public long SequenceNumber;
             public double PacketUt;
             public float ReceivedUnscaledTime;
             public float Throttle;
@@ -69,6 +71,7 @@ namespace KSPCoop.Client
         private readonly HashSet<string> _authorityRequested = new HashSet<string>();
 
         private float _lastDebrisSendUnscaledTime = 0f;
+        private long _stateSequenceNumber = 0;
 
         public VesselSyncManager(CoopNetworkClient net)
         {
@@ -430,6 +433,7 @@ namespace KSPCoop.Client
                 VesselId = v.id.ToString(),
                 VesselName = v.vesselName,
                 OwnerPlayerId = _net.LocalPlayerId,
+                SequenceNumber = ++_stateSequenceNumber,
                 UniversalTime = Planetarium.GetUniversalTime(),
                 MissionTime = v.missionTime,
                 SyncMode = v.packed ? VesselSyncMode.OrbitalRails : VesselSyncMode.PhysicsBubble,
@@ -783,10 +787,14 @@ namespace KSPCoop.Client
             if (!IsValidVector3d(worldPos) || !IsValidVector3d(bodyRelPos)) return;
 
             bool hasPrev = _interpCache.TryGetValue(pkt.VesselId, out InterpolationTarget prevTarget);
-            // Reject stale/out-of-order packets on the same celestial body
-            if (hasPrev && prevTarget != null && prevTarget.Body == body && pkt.UniversalTime < prevTarget.PacketUt - 0.05)
+            // Reject stale/out-of-order packets on the same celestial body and owner
+            if (hasPrev && prevTarget != null && prevTarget.Body == body && prevTarget.OwnerPlayerId == pkt.OwnerPlayerId)
             {
-                return;
+                if ((pkt.SequenceNumber > 0 && prevTarget.SequenceNumber > 0 && pkt.SequenceNumber <= prevTarget.SequenceNumber)
+                    || pkt.UniversalTime < prevTarget.PacketUt - 0.05)
+                {
+                    return;
+                }
             }
 
             // Detect SOI change: reset interpolation & orbit sync cleanly instead of interpolating across bodies
@@ -820,6 +828,8 @@ namespace KSPCoop.Client
                 BodyRelPos = bodyRelPos,
                 BodyRelRot = rawRot,
                 BodyRelVel = rawVel,
+                OwnerPlayerId = pkt.OwnerPlayerId,
+                SequenceNumber = pkt.SequenceNumber,
                 PacketUt = pkt.UniversalTime,
                 ReceivedUnscaledTime = Time.unscaledTime,
                 Throttle = pkt.MainThrottle,
@@ -1448,6 +1458,11 @@ namespace KSPCoop.Client
                 _authorities.Remove(vesselId);
                 _remoteLandedAt.Remove(vesselId);
                 _remoteOwners.Remove(vesselId);
+                _lastOrbitSync.Remove(vesselId);
+                _lastSentSituation.Remove(vesselId);
+                _lastAppliedEngineState.Remove(vesselId);
+                _resourceRatioCache.Remove(vesselId);
+                CoopDiagnostics.Info("VesselRemove", _net.LocalPlayerId, vesselId, $"Removed vessel (destroyed={isDestroyed})");
                 RefreshTrackingStationList();
 
                 if (wasCoPilot)
