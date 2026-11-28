@@ -35,6 +35,7 @@ namespace KSPCoop.Client
         private GUIStyle _wrappedLabelStyle;
         private string _pendingBoardVesselId = string.Empty;
         private CoPilotRole _pendingBoardRole = CoPilotRole.Observer;
+        private bool _pendingBoardForceNow = false;
 
         private string[] TabTitles
         {
@@ -246,6 +247,7 @@ namespace KSPCoop.Client
                     string target = _pendingBoardVesselId;
                     CoPilotRole targetRole = _pendingBoardRole;
                     _pendingBoardVesselId = string.Empty;
+                    _pendingBoardForceNow = true;
                     SwitchToVesselAsCoPilot(target, targetRole);
                 }
             };
@@ -422,7 +424,10 @@ namespace KSPCoop.Client
                 CoPilotInput?.LeaveCurrentVessel();
                 CoPilotInput?.SetLocalRole(CoPilotRole.Pilot);
                 UnlockControls();
+                InputLockManager.RemoveControlLock("KSPCoop_CoPilotLock");
                 _pendingBoardVesselId = string.Empty;
+                _pendingBoardForceNow = false;
+                _lastFlightCoPilotVesselId = string.Empty;
             }
             if (scene == GameScenes.MAINMENU || HighLogic.CurrentGame == null)
                 return;
@@ -1430,7 +1435,9 @@ namespace KSPCoop.Client
                 }
             }
 
-            if (vesselIdx >= 0)
+            bool forceNow = _pendingBoardForceNow;
+            _pendingBoardForceNow = false;
+            if (vesselIdx >= 0 && (forceNow || (HighLogic.LoadedScene == GameScenes.FLIGHT && v != null)))
             {
                 _pendingBoardVesselId = string.Empty;
                 ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_LOADING_CREW_VESSEL"), 4f, ScreenMessageStyle.UPPER_CENTER);

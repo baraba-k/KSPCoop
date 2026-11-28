@@ -161,13 +161,16 @@ namespace KSPCoop.Client
         private void OnSceneLoadRequested(GameScenes scene)
         {
             _isSceneTransitioning = true;
-            _coPilotVesselId = string.Empty;
             _authorityRequested.Clear();
         }
 
         private void OnLevelLoaded(GameScenes scene)
         {
             _isSceneTransitioning = false;
+            if (scene != GameScenes.FLIGHT)
+            {
+                _coPilotVesselId = string.Empty;
+            }
         }
 
         public void SetCoPilotTarget(string vesselId)
@@ -726,7 +729,7 @@ namespace KSPCoop.Client
             bool addedRenderer = EnsureOrbitRenderer(v);
             if ((addedRenderer || situationChanged) && HighLogic.LoadedScene == GameScenes.TRACKSTATION)
             {
-                RefreshTrackingStationList();
+                RefreshTrackingStationList(v);
             }
 
             if (v.orbitDriver != null && v.orbitDriver.referenceBody != body)
@@ -1375,6 +1378,24 @@ namespace KSPCoop.Client
                     bool partCountChanged = existing.loaded && existing.parts != null && proto.protoPartSnapshots != null
                         && proto.protoPartSnapshots.Count != existing.parts.Count;
 
+                    if (_interpCache.TryGetValue(protoPkt.VesselId, out var freshTarget) && freshTarget.Body != null)
+                    {
+                        Vector3d freshWorld = freshTarget.GetWorldPos();
+                        freshTarget.Body.GetLatLonAlt(freshWorld, out double fLat, out double fLon, out double fAlt);
+                        if (IsFinite(fLat) && IsFinite(fLon) && IsFinite(fAlt))
+                        {
+                            proto.latitude = fLat;
+                            proto.longitude = fLon;
+                            proto.altitude = fAlt;
+                        }
+                        if (Enum.TryParse(freshTarget.Situation, out Vessel.Situations freshSit))
+                        {
+                            proto.situation = freshSit;
+                            proto.landed = (freshSit == Vessel.Situations.LANDED || freshSit == Vessel.Situations.PRELAUNCH);
+                            proto.splashed = (freshSit == Vessel.Situations.SPLASHED);
+                        }
+                    }
+
                     proto.vesselRef = existing;
                     existing.protoVessel = proto;
                     if (HighLogic.CurrentGame?.flightState?.protoVessels != null)
@@ -1393,7 +1414,7 @@ namespace KSPCoop.Client
                     EnsureOrbitRenderer(existing);
                     if (HighLogic.LoadedScene == GameScenes.TRACKSTATION)
                     {
-                        RefreshTrackingStationList();
+                        RefreshTrackingStationList(existing);
                     }
                     if (HighLogic.LoadedScene == GameScenes.FLIGHT && partCountChanged && FlightGlobals.ActiveVessel != null
                         && existing.mainBody == FlightGlobals.ActiveVessel.mainBody
@@ -1509,9 +1530,11 @@ namespace KSPCoop.Client
                 BindingFlags bf = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
                 if (newlyAdded != null)
                 {
+                    MethodInfo onDestroyedMi = typeof(KSP.UI.Screens.SpaceTracking).GetMethod("onVesselDestroyed", bf);
                     MethodInfo onCreatedMi = typeof(KSP.UI.Screens.SpaceTracking).GetMethod("onVesselCreated", bf);
                     if (onCreatedMi != null)
                     {
+                        try { onDestroyedMi?.Invoke(st, new object[] { newlyAdded }); } catch { }
                         onCreatedMi.Invoke(st, new object[] { newlyAdded });
                         return;
                     }
@@ -1798,15 +1821,40 @@ namespace KSPCoop.Client
                     RequestFreshProto(vid);
                     OnAutoJoinedRemoteVessel?.Invoke(vid);
                 }
+                else if (IsActingAsCoPilotOn(vid))
+                {
+                    if (_interpCache.TryGetValue(vid, out var cpTarget) && cpTarget.Body != null)
+                    {
+                        try
+                        {
+                            FlightGlobals.ActiveVessel.SetRotation(cpTarget.GetWorldRot(), false);
+                            FlightGlobals.ActiveVessel.SetWorldVelocity(cpTarget.GetWorldObtVel(FlightGlobals.ActiveVessel.GetWorldPos3D()));
+                        }
+                        catch { }
+                    }
+                }
                 else if (!IsActingAsCoPilotOn(vid))
                 {
                     _coPilotVesselId = string.Empty;
-                    SetVesselPartsKinematic(FlightGlobals.ActiveVessel, false);
+                    if (FlightGlobals.ActiveVessel.situation != Vessel.Situations.PRELAUNCH)
+                    {
+                        SetVesselPartsKinematic(FlightGlobals.ActiveVessel, false);
+                    }
                     OnLocalPilotReady?.Invoke();
+                    InputLockManager.RemoveControlLock("KSPCoop_CoPilotLock");
+                    InputLockManager.RemoveControlLock("KSPCoop_GUI_Lock");
+                    if (FlightDriver.Pause)
+                    {
+                        try { FlightDriver.SetPause(false); } catch { }
+                    }
+                    if (Time.timeScale == 0f) Time.timeScale = 1f;
                     try
                     {
                         if (FlightCamera.fetch != null)
+                        {
                             FlightCamera.fetch.SetTargetVessel(FlightGlobals.ActiveVessel);
+                            FlightCamera.fetch.EnableCamera();
+                        }
                     }
                     catch { }
                     SendVesselProto(FlightGlobals.ActiveVessel);
