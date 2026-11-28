@@ -1506,6 +1506,11 @@ namespace KSPCoop.Client
                 DriveRemoteEngineEffects(v, pkt.MainThrottle, pkt.CurrentStage);
             }
 
+            // Plumes must be refreshed even when throttle/stage did not change; otherwise
+            // the first FXUpdate can extinguish a plume that was just created.
+            if (v.loaded)
+                DriveRemoteEngineEffects(v, pkt.MainThrottle, pkt.CurrentStage);
+
             // Ensure discovery info and native OrbitRenderer (never manually call MapObject.Create at (0,0,0)!)
             if (IsSyncableVesselType(v.vesselType))
             {
@@ -2148,6 +2153,7 @@ namespace KSPCoop.Client
                 {
                     SetVesselWorldPose(v, targetWorldPos, targetWorldRot);
                     v.ctrlState.mainThrottle = t.Throttle;
+                    DriveRemoteEngineEffects(v, t.Throttle, v.currentStage);
                     continue;
                 }
 
@@ -2214,9 +2220,12 @@ namespace KSPCoop.Client
                 // a moving target every physics tick.
                 if (v.vesselType == VesselType.EVA)
                 {
+                    ApplyCoPilotTelemetry(v, t);
                     SetVesselPartsKinematic(v, true);
                     SetVesselWorldPose(v, targetWorldPos, targetWorldRot);
                     v.SetWorldVelocity(targetWorldVel);
+                    if (t.Situation == "LANDED" || t.Situation == "PRELAUNCH")
+                        v.Landed = true;
                     EnsureRemoteEvaVisible(v, distMeters);
                     continue;
                 }
@@ -2312,6 +2321,8 @@ namespace KSPCoop.Client
             {
                 if (v.evaController == null)
                     v.evaController = v.GetComponent<KerbalEVA>();
+                if (v.evaController != null && v.evaController.Animations == null)
+                    v.evaController.SetupAnimations();
             }
             catch { }
 
@@ -2444,14 +2455,31 @@ namespace KSPCoop.Client
                     // Effect names exist only on ModuleEnginesFX, not on the base ModuleEngines.
                     if (!(p.Modules[m] is ModuleEnginesFX mefx)) continue;
 
-                    // Do not require EngineIgnited here: on a remote client the module may not
-                    // have run its native ignition path yet. A staged engine with throttle must
-                    // still show its plume.
                     bool burning = mefx.EngineIgnited || (stageActive && throttle > 0.001f);
+                    if (burning)
+                    {
+                        if (!mefx.EngineIgnited)
+                        {
+                            try { mefx.Activate(); } catch { }
+                        }
+                        mefx.currentThrottle = throttle;
+                        // FX groups are created by SetupFXGroups/FXUpdate. p.Effect alone
+                        // is a no-op when the group does not exist yet.
+                        try { mefx.SetupFXGroups(); } catch { }
+                        try { mefx.FXUpdate(); } catch { }
+                    }
+
                     float fxPower = burning ? Mathf.Clamp01(throttle) : 0f;
                     if (!string.IsNullOrEmpty(mefx.powerEffectName)) p.Effect(mefx.powerEffectName, fxPower, -1);
                     if (!string.IsNullOrEmpty(mefx.runningEffectName)) p.Effect(mefx.runningEffectName, fxPower, -1);
                     if (!string.IsNullOrEmpty(mefx.directThrottleEffectName)) p.Effect(mefx.directThrottleEffectName, fxPower, -1);
+
+                    Renderer[] fxRenderers = p.GetComponentsInChildren<Renderer>(true);
+                    for (int r = 0; r < fxRenderers.Length; r++)
+                    {
+                        if (fxRenderers[r] != null && fxRenderers[r].forceRenderingOff)
+                            fxRenderers[r].forceRenderingOff = false;
+                    }
                 }
             }
         }
@@ -2595,11 +2623,13 @@ namespace KSPCoop.Client
                 {
                     var localNode = new ConfigNode("MODULE");
                     mod.Save(localNode);
+                    // Parachute visuals must be refreshed even when the saved node looks
+                    // identical: KSP keeps the canopy object inactive until the animation runs.
+                    if (mod is ModuleParachute chute)
+                        SyncParachuteVisual(chute, remoteNode);
                     if (string.Equals(localNode.ToString(), remoteNode.ToString(), StringComparison.Ordinal))
                         continue;
                     mod.Load(remoteNode);
-                    if (mod is ModuleParachute chute)
-                        SyncParachuteVisual(chute, remoteNode);
                     refreshed = true;
                 }
                 catch { }
@@ -2617,27 +2647,67 @@ namespace KSPCoop.Client
             if (string.IsNullOrEmpty(state)) state = chute.persistentState;
             try
             {
+                string clip = null;
                 if (state == "DEPLOYED")
                 {
                     chute.deploymentState = ModuleParachute.deploymentStates.DEPLOYED;
                     _chuteFullyDeployedMethod?.Invoke(chute, null);
+                    clip = chute.fullyDeployedAnimation;
                 }
-                else if (state == "SEMIDEPLOYED")
+                else if (state == "SEMIDEPLOYED" || state == "PRELAUNCHED" || state == "ACTIVE")
                 {
                     chute.deploymentState = ModuleParachute.deploymentStates.SEMIDEPLOYED;
                     _chuteSemiDeployedMethod?.Invoke(chute, null);
-                }
-                else if (state == "ACTIVE")
-                {
-                    // Deploy() early-outs if deploymentState is already non-STOWED.
-                    // Reset it first so the canopy animation actually starts on the remote client.
-                    chute.deploymentState = ModuleParachute.deploymentStates.STOWED;
-                    chute.persistentState = "STOWED";
-                    chute.Deploy();
+                    clip = chute.semiDeployedAnimation;
                 }
                 else if (state == "CUT")
                 {
                     chute.deploymentState = ModuleParachute.deploymentStates.CUT;
+                }
+
+                Part p = chute.part;
+                if (p == null) return;
+
+                // KSP keeps the canopy object inactive until the deploy animation runs.
+                // Activate the named canopy transforms and play the clip directly.
+                Transform[] transforms = p.GetComponentsInChildren<Transform>(true);
+                for (int i = 0; i < transforms.Length; i++)
+                {
+                    Transform tr = transforms[i];
+                    if (tr == null || tr.gameObject == null) continue;
+                    string n = tr.name.ToLowerInvariant();
+                    if ((n.Contains("parachute") || n.Contains("chute") || n.Contains("canopy"))
+                        && !tr.gameObject.activeSelf)
+                        tr.gameObject.SetActive(true);
+                }
+
+                if (!string.IsNullOrEmpty(clip))
+                {
+                    // UnityEngine.Animation lives in UnityEngine.AnimationModule, which is
+                    // not referenced by the mod project. Play the clip through reflection.
+                    try
+                    {
+                        Type animationType = Type.GetType("UnityEngine.Animation, UnityEngine.AnimationModule");
+                        if (animationType != null)
+                        {
+                            Component anim = p.GetComponentInChildren(animationType, true);
+                            if (anim != null)
+                            {
+                                MethodInfo play = animationType.GetMethod("Play", new Type[] { typeof(string) });
+                                if (play != null) play.Invoke(anim, new object[] { clip });
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                Renderer[] renderers = p.GetComponentsInChildren<Renderer>(true);
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    Renderer r = renderers[i];
+                    if (r == null) continue;
+                    if (!r.enabled) r.enabled = true;
+                    if (r.forceRenderingOff) r.forceRenderingOff = false;
                 }
             }
             catch { }
@@ -2981,6 +3051,8 @@ namespace KSPCoop.Client
         public void HandleRemoteProtoVessel(VesselProtoPacket protoPkt)
         {
             if (protoPkt == null || string.IsNullOrEmpty(protoPkt.VesselId)) return;
+            // A recovered/removed ship must not come back from a late proto packet.
+            if (_recoveredVids.Contains(protoPkt.VesselId)) return;
             if (Enum.TryParse(protoPkt.VesselType, out VesselType parsedVt) && !IsSyncableVesselType(parsedVt))
                 return;
             // Flying debris (boosters/stages) is allowed; grounded debris remains local-only
@@ -3434,11 +3506,12 @@ namespace KSPCoop.Client
                     bool isActive = v != null && FlightGlobals.ActiveVessel == v;
                     if (v != null && !isActive)
                     {
-                        // Never play a remote explosion on this client. The old code called
-                        // parts[0].explode(), which produced the "something exploded next to me"
-                        // bug whenever a friend's launch clamps/debris were removed near the pad.
-                        // Remote destruction is a bookkeeping event, not local damage.
-                        try { v.Die(); } catch { }
+                        // A remote remove is bookkeeping, not a local explosion. Calling
+                        // Die() played explosion sounds next to the other player while
+                        // nothing visible was destroyed.
+                        try { if (v.loaded) v.Unload(); } catch { }
+                        try { FlightGlobals.RemoveVessel(v); } catch { }
+                        if (v.gameObject != null) UnityEngine.Object.Destroy(v.gameObject);
                     }
 
                     // An active vessel is never killed by a remote bookkeeping packet. That
@@ -4134,40 +4207,24 @@ namespace KSPCoop.Client
             }
         }
 
-        // Debris is local-only now. Remove leftovers received from older clients so they
-        // stop drawing extra map trajectories and crashing through terrain in a loop.
+        // Grounded debris must not draw a map trajectory or run physics, but it must NOT be
+        // deleted: a rocket left without crew after EVA is Debris and used to disappear.
         private void PurgeRemoteDebrisTrajectories()
         {
-            if (HighLogic.CurrentGame?.flightState?.protoVessels != null)
-            {
-                var protos = HighLogic.CurrentGame.flightState.protoVessels;
-                for (int i = protos.Count - 1; i >= 0; i--)
-                {
-                    ProtoVessel pv = protos[i];
-                    if (pv == null || pv.vesselType != VesselType.Debris) continue;
-                    if (IsFlyingDebrisProto(pv)) continue;
-                    string pvid = pv.vesselID.ToString();
-                    if (IsRemoteOwned(pvid) || _remoteOwners.ContainsKey(pvid))
-                        protos.RemoveAt(i);
-                }
-            }
-
             if (FlightGlobals.Vessels == null) return;
-            for (int i = FlightGlobals.Vessels.Count - 1; i >= 0; i--)
+            for (int i = 0; i < FlightGlobals.Vessels.Count; i++)
             {
                 Vessel dv = FlightGlobals.Vessels[i];
                 if (dv == null || dv.vesselType != VesselType.Debris || dv == FlightGlobals.ActiveVessel) continue;
                 if (IsFlyingDebris(dv)) continue;
                 string dvid = dv.id.ToString();
                 if (!IsRemoteOwned(dvid) && !_remoteOwners.ContainsKey(dvid)) continue;
-                try
+                if (dv.orbitDriver?.Renderer != null)
+                    dv.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.OFF;
+                if (dv.loaded)
                 {
-                    if (dv.loaded) dv.Unload();
-                    FlightGlobals.RemoveVessel(dv);
-                    if (dv.gameObject != null) UnityEngine.Object.Destroy(dv.gameObject);
-                    CoopDiagnostics.Info("Debris", 0, dvid, "Removed remote debris trajectory.");
+                    try { dv.Unload(); } catch { }
                 }
-                catch { }
             }
         }
 
@@ -4222,6 +4279,24 @@ namespace KSPCoop.Client
             {
                 ScreenMessages.PostScreenMessage("[Co-op] Этот корабль уже был возвращён.", 4f, ScreenMessageStyle.UPPER_CENTER);
                 return;
+            }
+
+            // Free the seats and roster entries before removing the vessel. Otherwise the
+            // crew UI keeps showing the recovered kerbals as still assigned.
+            if (HighLogic.CurrentGame?.CrewRoster != null && pv.protoPartSnapshots != null)
+            {
+                for (int p = 0; p < pv.protoPartSnapshots.Count; p++)
+                {
+                    var names = pv.protoPartSnapshots[p]?.protoCrewNames;
+                    if (names == null) continue;
+                    for (int c = 0; c < names.Count; c++)
+                    {
+                        if (string.IsNullOrEmpty(names[c])) continue;
+                        var pcm = HighLogic.CurrentGame.CrewRoster[names[c]];
+                        if (pcm != null)
+                            pcm.rosterStatus = ProtoCrewMember.RosterStatus.Available;
+                    }
+                }
             }
 
             DedupeVesselsByGuid();

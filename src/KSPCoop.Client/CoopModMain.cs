@@ -579,16 +579,17 @@ namespace KSPCoop.Client
                 && HighLogic.LoadedScene == GameScenes.FLIGHT
                 && VesselSync != null
                 && Time.unscaledTime - _pendingBoardSince > 5.0f
-                && !VesselSync.HasFreshInterpolationTarget(_pendingBoardVesselId, 2.0f))
+                && !VesselSync.HasFreshInterpolationTarget(_pendingBoardVesselId, 5.0f))
             {
-                _pendingBoardVesselId = string.Empty;
-                _pendingBoardForceNow = false;
-                ScreenMessages.PostScreenMessage("[Co-op] Цель недоступна.", 4f, ScreenMessageStyle.UPPER_CENTER);
+                // Do not drop the request forever. Ask for a fresh proto and keep waiting;
+                // a landed/pad ship can still be loaded safely from its proto.
+                VesselSync.RequestFreshProto(_pendingBoardVesselId);
+                _pendingBoardSince = Time.unscaledTime;
             }
             if (!string.IsNullOrEmpty(_pendingBoardVesselId)
                 && HighLogic.LoadedScene == GameScenes.FLIGHT
                 && VesselSync != null
-                && VesselSync.HasFreshInterpolationTarget(_pendingBoardVesselId, 2.0f))
+                && VesselSync.HasFreshInterpolationTarget(_pendingBoardVesselId, 5.0f))
             {
                 string boardTarget = _pendingBoardVesselId;
                 CoPilotRole boardRole = _pendingBoardRole;
@@ -1466,7 +1467,7 @@ namespace KSPCoop.Client
                 && string.Equals(p.SceneName, "FLIGHT", StringComparison.OrdinalIgnoreCase)
                 && p.ActiveVesselId == vesselId);
             bool remoteOwned = VesselSync != null && VesselSync.IsRemoteOwned(vesselId);
-            bool hasFreshPose = VesselSync != null && VesselSync.HasFreshInterpolationTarget(vesselId, 2.0f);
+            bool hasFreshPose = VesselSync != null && VesselSync.HasFreshInterpolationTarget(vesselId, 5.0f);
 
             // If the server says another player owns the ship, always join as Co-Pilot.
             // A stale player list used to send an authority request and produced the
@@ -1533,11 +1534,21 @@ namespace KSPCoop.Client
 
             bool forceNow = _pendingBoardForceNow;
             _pendingBoardForceNow = false;
+            ProtoVessel targetProto = null;
+            if (vesselIdx >= 0 && HighLogic.CurrentGame.flightState?.protoVessels != null
+                && vesselIdx < HighLogic.CurrentGame.flightState.protoVessels.Count)
+            {
+                targetProto = HighLogic.CurrentGame.flightState.protoVessels[vesselIdx];
+            }
+            bool targetGrounded = targetProto != null
+                && (targetProto.situation == Vessel.Situations.LANDED
+                    || targetProto.situation == Vessel.Situations.PRELAUNCH
+                    || targetProto.situation == Vessel.Situations.SPLASHED);
             bool canLoadNow = vesselIdx >= 0
                 && (forceNow || !hasLivePilot || HighLogic.LoadedScene == GameScenes.FLIGHT);
-            // Never load a remote ship from a stale ProtoVessel. If the friend is still
-            // flying, wait until a recent state packet has refreshed its live pose.
-            if (hasLivePilot && !hasFreshPose)
+            // Never load a flying remote ship from a stale ProtoVessel. A landed/pad ship
+            // is safe to load from its proto, which fixes the endless synchronization.
+            if (hasLivePilot && !hasFreshPose && !targetGrounded)
                 canLoadNow = false;
             if (canLoadNow)
             {
