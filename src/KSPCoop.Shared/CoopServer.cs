@@ -662,7 +662,7 @@ namespace KSPCoop.Shared
                                 }
                             }
 
-                            if (isPrelaunch && !hasOtherPlayer)
+                            if (isPrelaunch && !hasOtherPlayer && !string.Equals(session.SceneName, "FLIGHT", StringComparison.OrdinalIgnoreCase))
                             {
                                 _vesselAuthority.Remove(oldVid);
                                 _protoVessels.Remove(oldVid);

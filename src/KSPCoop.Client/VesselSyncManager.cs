@@ -170,7 +170,7 @@ namespace KSPCoop.Client
             if (scene != GameScenes.FLIGHT)
             {
                 _coPilotVesselId = string.Empty;
-                // Sanitize protoVessels on non-Flight scenes so stale dead VesselRefs never crash FlightDriver
+                // Sanitize protoVessels on non-Flight scenes so stale VesselRefs or NaN orbits never crash FlightDriver
                 if (HighLogic.CurrentGame?.flightState?.protoVessels != null)
                 {
                     var pList = HighLogic.CurrentGame.flightState.protoVessels;
@@ -182,9 +182,12 @@ namespace KSPCoop.Client
                             pList.RemoveAt(i);
                             continue;
                         }
-                        if (pv.vesselRef != null && pv.vesselRef.state == Vessel.State.DEAD)
+                        pv.vesselRef = null;
+                        bool pvFlying = pv.situation == Vessel.Situations.FLYING || pv.situation == Vessel.Situations.SUB_ORBITAL || pv.situation == Vessel.Situations.ORBITING || pv.situation == Vessel.Situations.ESCAPING;
+                        if (pvFlying && (pv.orbitSnapShot == null || !IsValidOrbit(pv.orbitSnapShot.semiMajorAxis, pv.orbitSnapShot.eccentricity, pv.orbitSnapShot.inclination, pv.orbitSnapShot.LAN, pv.orbitSnapShot.argOfPeriapsis, pv.orbitSnapShot.meanAnomalyAtEpoch, pv.orbitSnapShot.epoch)))
                         {
-                            pv.vesselRef = null;
+                            pv.situation = Vessel.Situations.LANDED;
+                            pv.landed = true;
                         }
                     }
                 }
@@ -714,12 +717,17 @@ namespace KSPCoop.Client
                         {
                             if (isCoPilot)
                             {
-                                // Never let local Co-Pilot engines apply phantom thrust or burn local fuel
+                                // Never let local Co-Pilot engines apply phantom thrust or burn local fuel, but allow visual plumes
                                 me.thrustPercentage = 0f;
-                                if (pkt.MainThrottle <= 0.01f && me.EngineIgnited)
-                                    me.currentThrottle = 0f;
-                                else if (pkt.MainThrottle > 0.01f && me.EngineIgnited)
+                                if (pkt.MainThrottle > 0.01f && stageActive)
+                                {
+                                    if (!me.EngineIgnited) me.Activate();
                                     me.currentThrottle = pkt.MainThrottle;
+                                }
+                                else if (me.EngineIgnited)
+                                {
+                                    me.currentThrottle = 0f;
+                                }
                             }
                             else
                             {
@@ -739,10 +747,15 @@ namespace KSPCoop.Client
                             if (isCoPilot)
                             {
                                 mefx.thrustPercentage = 0f;
-                                if (pkt.MainThrottle <= 0.01f && mefx.EngineIgnited)
-                                    mefx.currentThrottle = 0f;
-                                else if (pkt.MainThrottle > 0.01f && mefx.EngineIgnited)
+                                if (pkt.MainThrottle > 0.01f && stageActive)
+                                {
+                                    if (!mefx.EngineIgnited) mefx.Activate();
                                     mefx.currentThrottle = pkt.MainThrottle;
+                                }
+                                else if (mefx.EngineIgnited)
+                                {
+                                    mefx.currentThrottle = 0f;
+                                }
                             }
                             else
                             {
@@ -787,12 +800,12 @@ namespace KSPCoop.Client
             if (isFlightOrOrbit && v.orbit != null && pkt.SemiMajorAxis > 100.0 && IsValidOrbit(pkt.SemiMajorAxis, pkt.Eccentricity, pkt.Inclination, pkt.LongitudeOfAscendingNode, pkt.ArgumentOfPeriapsis, pkt.MeanAnomalyAtEpoch, pkt.Epoch))
             {
                 float nowOrb = Time.unscaledTime;
-                bool shouldUpdateOrbit = !_lastOrbitSync.TryGetValue(pkt.VesselId, out var prevOrb)
-                    || pkt.MainThrottle > 0.01f
-                    || (nowOrb - prevOrb.time) >= 1.5f
-                    || Math.Abs(pkt.SemiMajorAxis - prevOrb.sma) > Math.Max(50.0, Math.Abs(prevOrb.sma) * 0.001)
-                    || Math.Abs(pkt.Eccentricity - prevOrb.ecc) > 0.001
-                    || Math.Abs(pkt.Inclination - prevOrb.inc) > 0.05;
+                float orbAge = _lastOrbitSync.TryGetValue(pkt.VesselId, out var prevOrb) ? (nowOrb - prevOrb.time) : 999f;
+                bool shouldUpdateOrbit = orbAge >= 1.5f
+                    || (orbAge >= 0.25f && (pkt.MainThrottle > 0.01f
+                        || Math.Abs(pkt.SemiMajorAxis - prevOrb.sma) > Math.Max(50.0, Math.Abs(prevOrb.sma) * 0.001)
+                        || Math.Abs(pkt.Eccentricity - prevOrb.ecc) > 0.001
+                        || Math.Abs(pkt.Inclination - prevOrb.inc) > 0.05));
 
                 if (shouldUpdateOrbit)
                 {
@@ -1246,22 +1259,19 @@ namespace KSPCoop.Client
                     Vector3d curPos = v.GetWorldPos3D();
                     Vector3d posError = targetWorldPos - curPos;
 
-                    if (posError.sqrMagnitude > 250000.0)
+                    if (posError.sqrMagnitude > 2500.0)
                     {
-                        try { v.GoOnRails(); } catch { }
+                        // Never call GoOnRails/GoOffRails in FixedUpdate (GoOffRails overwrites SetPosition/SetWorldVelocity with stale orbit!).
                         v.SetPosition(targetWorldPos);
                         v.SetRotation(targetWorldRot, false);
                         v.SetWorldVelocity(targetWorldVel);
-                        try { FloatingOrigin.SetOffset(targetWorldPos); } catch { }
-                        try { v.GoOffRails(); } catch { }
                     }
                     else
                     {
                         v.SetRotation(Quaternion.Slerp(v.transform.rotation, targetWorldRot, 0.35f), false);
-                        double maxCorr = posError.sqrMagnitude > 2500.0 ? 100.0 : 25.0;
                         Vector3d corr = posError * 1.5;
-                        if (corr.sqrMagnitude > maxCorr * maxCorr)
-                            corr = corr.normalized * maxCorr;
+                        if (corr.sqrMagnitude > 625.0)
+                            corr = corr.normalized * 25.0;
                         v.SetWorldVelocity(targetWorldVel + corr);
                     }
 
@@ -1433,11 +1443,31 @@ namespace KSPCoop.Client
                         }
                         if (Enum.TryParse(freshTarget.Situation, out Vessel.Situations freshSit))
                         {
-                            // Only transition proto.situation to FLYING/ORBITING if orbitSnapShot is valid (otherwise FlightDriver hangs on NaN orbit)
-                            bool hasValidOrb = existing.orbit != null && IsValidOrbit(existing.orbit.semiMajorAxis, existing.orbit.eccentricity, existing.orbit.inclination, existing.orbit.LAN, existing.orbit.argumentOfPeriapsis, existing.orbit.meanAnomalyAtEpoch, existing.orbit.epoch);
+                            // Compute live Orbit from state vectors if existing.orbit is not yet valid, so FlightDriver spawns at exact live pos & vel
+                            Orbit orbToSnap = existing.orbit;
+                            bool hasValidOrb = orbToSnap != null && IsValidOrbit(orbToSnap.semiMajorAxis, orbToSnap.eccentricity, orbToSnap.inclination, orbToSnap.LAN, orbToSnap.argumentOfPeriapsis, orbToSnap.meanAnomalyAtEpoch, orbToSnap.epoch);
+                            if (!hasValidOrb && (freshSit == Vessel.Situations.FLYING || freshSit == Vessel.Situations.SUB_ORBITAL || freshSit == Vessel.Situations.ORBITING || freshSit == Vessel.Situations.ESCAPING))
+                            {
+                                try
+                                {
+                                    Vector3d relOrbPos = freshWorld - freshTarget.Body.position;
+                                    Vector3d relOrbVel = freshTarget.GetWorldObtVel(freshWorld);
+                                    if (IsValidVector3d(relOrbPos) && IsValidVector3d(relOrbVel) && relOrbVel.sqrMagnitude > 1.0)
+                                    {
+                                        var liveOrb = new Orbit();
+                                        liveOrb.UpdateFromStateVectors(relOrbPos.xzy, relOrbVel.xzy, freshTarget.Body, Planetarium.GetUniversalTime());
+                                        if (IsValidOrbit(liveOrb.semiMajorAxis, liveOrb.eccentricity, liveOrb.inclination, liveOrb.LAN, liveOrb.argumentOfPeriapsis, liveOrb.meanAnomalyAtEpoch, liveOrb.epoch))
+                                        {
+                                            orbToSnap = liveOrb;
+                                            hasValidOrb = true;
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
                             if (hasValidOrb)
                             {
-                                proto.orbitSnapShot = new OrbitSnapshot(existing.orbit);
+                                proto.orbitSnapShot = new OrbitSnapshot(orbToSnap);
                                 proto.situation = freshSit;
                                 proto.landed = (freshSit == Vessel.Situations.LANDED || freshSit == Vessel.Situations.PRELAUNCH);
                                 proto.splashed = (freshSit == Vessel.Situations.SPLASHED);
@@ -1797,26 +1827,26 @@ namespace KSPCoop.Client
             if (v == null || v.vesselRanges == null) return;
             try
             {
-                // Keep KSP's native safe physics bubble so distant vessels stay on rails without spawn crashes
-                v.vesselRanges.flying.load = 2250f;
-                v.vesselRanges.flying.unload = 2500f;
-                v.vesselRanges.flying.pack = 350f;
-                v.vesselRanges.flying.unpack = 200f;
+                // Keep KSP's native physics bubble wide enough so remote vessels within 5km are not immediately unpacked/unloaded by KSP
+                v.vesselRanges.flying.load = 5500f;
+                v.vesselRanges.flying.unload = 6000f;
+                v.vesselRanges.flying.pack = 2500f;
+                v.vesselRanges.flying.unpack = 2000f;
 
-                v.vesselRanges.subOrbital.load = 2250f;
-                v.vesselRanges.subOrbital.unload = 2500f;
-                v.vesselRanges.subOrbital.pack = 350f;
-                v.vesselRanges.subOrbital.unpack = 200f;
+                v.vesselRanges.subOrbital.load = 5500f;
+                v.vesselRanges.subOrbital.unload = 6000f;
+                v.vesselRanges.subOrbital.pack = 2500f;
+                v.vesselRanges.subOrbital.unpack = 2000f;
 
-                v.vesselRanges.orbit.load = 2250f;
-                v.vesselRanges.orbit.unload = 2500f;
-                v.vesselRanges.orbit.pack = 350f;
-                v.vesselRanges.orbit.unpack = 200f;
+                v.vesselRanges.orbit.load = 5500f;
+                v.vesselRanges.orbit.unload = 6000f;
+                v.vesselRanges.orbit.pack = 2500f;
+                v.vesselRanges.orbit.unpack = 2000f;
 
-                v.vesselRanges.landed.load = 2250f;
-                v.vesselRanges.landed.unload = 2500f;
-                v.vesselRanges.landed.pack = 350f;
-                v.vesselRanges.landed.unpack = 200f;
+                v.vesselRanges.landed.load = 5500f;
+                v.vesselRanges.landed.unload = 6000f;
+                v.vesselRanges.landed.pack = 2500f;
+                v.vesselRanges.landed.unpack = 2000f;
             }
             catch { }
         }

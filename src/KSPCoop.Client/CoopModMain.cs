@@ -393,9 +393,10 @@ namespace KSPCoop.Client
             bool needLock = _guiVisible && (GUIUtility.keyboardControl != 0);
             if (needLock && !_isInputLocked)
             {
-                // CRITICAL FIX: Lock only flight inputs and keyboard typing.
-                // NEVER lock AUTOPILOT or ALL_SHIP_CONTROLS, which permanently breaks SAS and says "нет пилота и ии"!
-                ControlTypes mask = ControlTypes.KEYBOARDINPUT | ControlTypes.PITCH | ControlTypes.YAW | ControlTypes.ROLL | ControlTypes.THROTTLE | ControlTypes.STAGING;
+                // CRITICAL FIX: Lock only flight inputs and keyboard typing (never Editor building or AUTOPILOT/ALL_SHIP_CONTROLS).
+                ControlTypes mask = HighLogic.LoadedSceneIsEditor
+                    ? ControlTypes.KEYBOARDINPUT
+                    : (ControlTypes.KEYBOARDINPUT | ControlTypes.PITCH | ControlTypes.YAW | ControlTypes.ROLL | ControlTypes.THROTTLE | ControlTypes.STAGING);
                 InputLockManager.SetControlLock(mask, LockId);
                 _isInputLocked = true;
             }
