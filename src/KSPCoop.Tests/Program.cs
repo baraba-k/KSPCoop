@@ -49,6 +49,7 @@ namespace KSPCoop.Tests
             TestObserverHijackBlockedAndMilestoneSync();
             TestAntiGriefVesselRemoveAndDisconnectPadCleanup();
             TestUpdateVersionHelper();
+            TestSceneAuthorityReleaseAndStaleStateReject();
 
             Console.WriteLine("=================================================");
             Console.WriteLine($"Results: {_passed} Passed, {_failed} Failed.");
@@ -970,6 +971,89 @@ namespace KSPCoop.Tests
             string sampleJson = "{\"tag_name\":\"v1.0.2\",\"assets\":[{\"name\":\"KSPCoop_Release.zip\",\"browser_download_url\":\"https://github.com/baraba-k/KSPCoop/releases/download/v1.0.2/KSPCoop_Release.zip\"}]}";
             bool parsed = UpdateVersionHelper.ParseGitHubLatestReleaseJson(sampleJson, out string tag, out string url);
             Assert(parsed && tag == "v1.0.2" && url.EndsWith("KSPCoop_Release.zip"), "GitHub Release JSON parsed cleanly");
+        }
+
+        private static void TestSceneAuthorityReleaseAndStaleStateReject()
+        {
+            Console.WriteLine("\n--- Testing Scene Exit Authority Release & Stale State Rejection ---");
+            var srv = new CoopServer("127.0.0.1", 0, string.Empty);
+            srv.Start();
+            try
+            {
+                using (var c1 = new TcpClient())
+                using (var c2 = new TcpClient())
+                {
+                    c1.Connect("127.0.0.1", srv.BoundPort);
+                    c2.Connect("127.0.0.1", srv.BoundPort);
+                    var s1 = c1.GetStream();
+                    var s2 = c2.GetStream();
+
+                    s1.Write(PacketSerializer.SerializeHandshakeRequest("PilotA", ""), 0, PacketSerializer.SerializeHandshakeRequest("PilotA", "").Length);
+                    PacketSerializer.ReadFramedPacket(s1); PacketSerializer.ReadFramedPacket(s1);
+                    s2.Write(PacketSerializer.SerializeHandshakeRequest("PilotB", ""), 0, PacketSerializer.SerializeHandshakeRequest("PilotB", "").Length);
+                    PacketSerializer.ReadFramedPacket(s2); PacketSerializer.ReadFramedPacket(s2);
+
+                    byte[] vp = PacketSerializer.SerializeVesselProto(new VesselProtoPacket { VesselId = "orb-1", VesselName = "Orbiter", VesselType = "Ship", ProtoNodeText = "VESSEL {}" });
+                    s1.Write(vp, 0, vp.Length);
+                    byte[] scFlight = PacketSerializer.FramePacket(PacketType.PlayerSceneUpdate, bw =>
+                    {
+                        PacketSerializer.WriteString(bw, "FLIGHT");
+                        PacketSerializer.WriteString(bw, "orb-1");
+                        PacketSerializer.WriteString(bw, "Orbiter");
+                    });
+                    s1.Write(scFlight, 0, scFlight.Length);
+
+                    // Send UT=100 then stale UT=95 -> UT=95 must be rejected by server!
+                    byte[] vsNew = PacketSerializer.SerializeVesselState(new VesselStatePacket { VesselId = "orb-1", VesselName = "Orbiter", OwnerPlayerId = 1, UniversalTime = 100.0, Situation = "ORBITING" });
+                    byte[] vsStale = PacketSerializer.SerializeVesselState(new VesselStatePacket { VesselId = "orb-1", VesselName = "Orbiter", OwnerPlayerId = 1, UniversalTime = 95.0, Situation = "ORBITING" });
+                    s1.Write(vsNew, 0, vsNew.Length);
+                    s1.Write(vsStale, 0, vsStale.Length);
+                    System.Threading.Thread.Sleep(60);
+
+                    int stateCountOnS2 = 0;
+                    while (s2.DataAvailable)
+                    {
+                        var pkt = PacketSerializer.ReadFramedPacket(s2);
+                        if (pkt.Type == PacketType.VesselStateUpdate)
+                        {
+                            var st = PacketSerializer.DeserializeVesselState(pkt.Payload);
+                            if (st.VesselId == "orb-1") stateCountOnS2++;
+                        }
+                    }
+                    Assert(stateCountOnS2 == 1, "Stale Out-of-Order VesselState Packet Rejected on Server");
+
+                    // PilotA exits FLIGHT to TRACKSTATION -> server must auto-release authority (owner=0)
+                    byte[] scTrack = PacketSerializer.FramePacket(PacketType.PlayerSceneUpdate, bw =>
+                    {
+                        PacketSerializer.WriteString(bw, "TRACKSTATION");
+                        PacketSerializer.WriteString(bw, "");
+                        PacketSerializer.WriteString(bw, "");
+                    });
+                    s1.Write(scTrack, 0, scTrack.Length);
+                    System.Threading.Thread.Sleep(60);
+
+                    bool releasedToZero = false;
+                    while (s2.DataAvailable)
+                    {
+                        var pkt = PacketSerializer.ReadFramedPacket(s2);
+                        if (pkt.Type == PacketType.VesselAuthorityUpdate)
+                        {
+                            using (var ms = new MemoryStream(pkt.Payload))
+                            using (var br = new BinaryReader(ms, System.Text.Encoding.UTF8))
+                            {
+                                string vid = br.ReadString();
+                                int owner = br.ReadInt32();
+                                if (vid == "orb-1" && owner == 0) releasedToZero = true;
+                            }
+                        }
+                    }
+                    Assert(releasedToZero, "Vessel Authority Released to 0 When Pilot Exits Flight to Tracking Station");
+                }
+            }
+            finally
+            {
+                srv.Stop();
+            }
         }
     }
 }

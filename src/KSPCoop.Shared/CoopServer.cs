@@ -632,19 +632,57 @@ namespace KSPCoop.Shared
                 string newVesselId = br.ReadString();
                 session.ActiveVesselName = br.ReadString();
 
+                var releasedAuths = new List<string>();
+                var removedPrelaunch = new List<string>();
+
                 lock (_stateLock)
                 {
-                    if (!string.IsNullOrEmpty(session.ActiveVesselId) && session.ActiveVesselId != newVesselId)
+                    string oldVid = session.ActiveVesselId;
+                    bool leftOldVessel = !string.IsNullOrEmpty(oldVid) &&
+                        (oldVid != newVesselId || !string.Equals(session.SceneName, "FLIGHT", StringComparison.OrdinalIgnoreCase));
+
+                    if (leftOldVessel)
                     {
-                        if (_coPilotRoles.TryGetValue(session.ActiveVesselId, out var oldRoster))
+                        if (_coPilotRoles.TryGetValue(oldVid, out var oldRoster))
                         {
                             oldRoster.Remove(session.PlayerId);
+                        }
+
+                        if (_vesselAuthority.TryGetValue(oldVid, out int curAuth) && curAuth == session.PlayerId)
+                        {
+                            bool isPrelaunch = _vesselStates.TryGetValue(oldVid, out var vs) &&
+                                string.Equals(vs.Situation, "PRELAUNCH", StringComparison.OrdinalIgnoreCase);
+                            bool hasOtherPlayer = false;
+                            foreach (var c in _clients.Values)
+                            {
+                                if (c.PlayerId != session.PlayerId && c.Authenticated && c.ActiveVesselId == oldVid)
+                                {
+                                    hasOtherPlayer = true;
+                                    break;
+                                }
+                            }
+
+                            if (isPrelaunch && !hasOtherPlayer)
+                            {
+                                _vesselAuthority.Remove(oldVid);
+                                _protoVessels.Remove(oldVid);
+                                _vesselStates.Remove(oldVid);
+                                _coPilotRoles.Remove(oldVid);
+                                removedPrelaunch.Add(oldVid);
+                            }
+                            else
+                            {
+                                _vesselAuthority[oldVid] = 0;
+                                releasedAuths.Add(oldVid);
+                            }
                         }
                     }
                     session.ActiveVesselId = newVesselId;
 
                     foreach (var vp in _protoVessels.Values)
                     {
+                        if (_vesselAuthority.TryGetValue(vp.VesselId, out int owner) && owner == session.PlayerId)
+                            continue;
                         SendTo(session, PacketSerializer.SerializeVesselProto(vp));
                     }
 
@@ -662,6 +700,19 @@ namespace KSPCoop.Shared
                         if (vs.OwnerPlayerId != session.PlayerId)
                             SendTo(session, PacketSerializer.SerializeVesselState(vs));
                     }
+                }
+
+                foreach (var vid in releasedAuths)
+                {
+                    BroadcastAuthorityUpdate(vid, 0);
+                }
+                foreach (var vid in removedPrelaunch)
+                {
+                    Broadcast(PacketSerializer.FramePacket(PacketType.VesselRemove, bw =>
+                    {
+                        PacketSerializer.WriteString(bw, vid);
+                        bw.Write(false);
+                    }));
                 }
             }
 
@@ -1024,9 +1075,16 @@ namespace KSPCoop.Shared
         private void HandleVesselStateUpdate(ClientSession session, byte[] payload)
         {
             var state = PacketSerializer.DeserializeVesselState(payload);
+            if (state == null || string.IsNullOrEmpty(state.VesselId)) return;
             lock (_stateLock)
             {
                 if (_vesselAuthority.TryGetValue(state.VesselId, out int owner) && owner != 0 && owner != session.PlayerId)
+                {
+                    return;
+                }
+                if (_vesselStates.TryGetValue(state.VesselId, out var prevState)
+                    && prevState.OwnerPlayerId == session.PlayerId
+                    && state.UniversalTime < prevState.UniversalTime - 0.05)
                 {
                     return;
                 }
