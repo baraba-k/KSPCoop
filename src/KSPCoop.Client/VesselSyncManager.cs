@@ -69,9 +69,47 @@ namespace KSPCoop.Client
             new Dictionary<string, InterpolationTarget>();
 
         private readonly HashSet<string> _authorityRequested = new HashSet<string>();
+        private readonly List<string> _protoFlushScratch = new List<string>();
 
         private float _lastDebrisSendUnscaledTime = 0f;
         private long _stateSequenceNumber = 0;
+
+        public void ResetSessionState()
+        {
+            _applyingRemote = false;
+            _isSceneTransitioning = false;
+            _coPilotVesselId = string.Empty;
+            _pendingDockVidA = string.Empty;
+            _pendingDockVidB = string.Empty;
+            _authorities.Clear();
+            _remoteLandedAt.Clear();
+            _remoteOwners.Clear();
+            _lastProtoModifiedUtc.Clear();
+            _pendingProtoSendAt.Clear();
+            _resourceRatioCache.Clear();
+            _lastAppliedEngineState.Clear();
+            _lastSentSituation.Clear();
+            _lastOrbitSync.Clear();
+            _interpCache.Clear();
+            _authorityRequested.Clear();
+            _stateSequenceNumber = 0;
+            if (FlightGlobals.ActiveVessel != null)
+            {
+                SetVesselPartsKinematic(FlightGlobals.ActiveVessel, false);
+            }
+        }
+
+        private static Vessel FindVesselByGuid(Guid guid)
+        {
+            var list = FlightGlobals.Vessels;
+            if (list == null) return null;
+            for (int i = 0; i < list.Count; i++)
+            {
+                Vessel v = list[i];
+                if (v != null && v.id == guid) return v;
+            }
+            return null;
+        }
 
         public VesselSyncManager(CoopNetworkClient net)
         {
@@ -359,18 +397,18 @@ namespace KSPCoop.Client
             if (_pendingProtoSendAt.Count > 0)
             {
                 float nowT = Time.unscaledTime;
-                var toSend = new List<string>();
+                _protoFlushScratch.Clear();
                 foreach (var kv in _pendingProtoSendAt)
                 {
-                    if (nowT >= kv.Value) toSend.Add(kv.Key);
+                    if (nowT >= kv.Value) _protoFlushScratch.Add(kv.Key);
                 }
-                for (int i = 0; i < toSend.Count; i++)
+                for (int i = 0; i < _protoFlushScratch.Count; i++)
                 {
-                    string pvid = toSend[i];
+                    string pvid = _protoFlushScratch[i];
                     _pendingProtoSendAt.Remove(pvid);
                     if (Guid.TryParse(pvid, out Guid pguid))
                     {
-                        Vessel pvV = FlightGlobals.Vessels.Find(x => x.id == pguid);
+                        Vessel pvV = FindVesselByGuid(pguid);
                         if (pvV != null && pvV.state != Vessel.State.DEAD && HasAuthority(pvid))
                         {
                             SendVesselProto(pvV);
@@ -973,10 +1011,13 @@ namespace KSPCoop.Client
                 return;
             }
 
+            Vessel activeVessel = FlightGlobals.ActiveVessel;
+            string activeVid = activeVessel != null ? activeVessel.id.ToString() : string.Empty;
+
             foreach (var kv in _interpCache)
             {
                 string vid = kv.Key;
-                bool isActive = FlightGlobals.ActiveVessel != null && FlightGlobals.ActiveVessel.id.ToString() == vid;
+                bool isActive = activeVessel != null && activeVid == vid;
                 if (isActive)
                 {
                     // Never force position/velocity on the active vessel if we are pilot/authority!
@@ -987,7 +1028,7 @@ namespace KSPCoop.Client
                 InterpolationTarget t = kv.Value;
 
                 if (!Guid.TryParse(vid, out Guid guid)) continue;
-                Vessel v = FlightGlobals.Vessels.Find(x => x.id == guid);
+                Vessel v = FindVesselByGuid(guid);
                 if (v == null || v.state == Vessel.State.DEAD) continue;
 
                 // E2 Distance Guard: Load 3D mesh & plumes up to 5km (only after ActiveVessel leaves PRELAUNCH), unpack PhysX ONLY inside 1.5km!

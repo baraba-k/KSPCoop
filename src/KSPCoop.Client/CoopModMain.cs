@@ -28,21 +28,55 @@ namespace KSPCoop.Client
         private bool _guiVisible = true;
         private Rect _windowRect = new Rect(40, 100, 400, 540);
         private int _selectedTab = 0;
-        private string[] TabTitles => new[]
+        private string _cachedLangForTitles = string.Empty;
+        private string[] _cachedTabTitles;
+        private string[] _cachedNetworkModeTitles;
+        private GUIStyle _updateButtonStyle;
+
+        private string[] TabTitles
         {
-            CoopL10n.Tr("TAB_NETWORK"),
-            CoopL10n.Tr("TAB_CAREER"),
-            CoopL10n.Tr("TAB_COPILOT"),
-            CoopL10n.Tr("TAB_UNIVERSE")
-        };
+            get
+            {
+                string lang = CoopL10n.CurrentLanguageCode;
+                if (_cachedTabTitles == null || _cachedLangForTitles != lang)
+                {
+                    RefreshCachedUiTitles(lang);
+                }
+                return _cachedTabTitles;
+            }
+        }
 
         // Host vs Join sub-mode (0 = Host, 1 = Join)
         private int _networkMode = 0;
-        private string[] NetworkModeTitles => new[]
+        private string[] NetworkModeTitles
         {
-            CoopL10n.Tr("NET_MODE_HOST"),
-            CoopL10n.Tr("NET_MODE_JOIN")
-        };
+            get
+            {
+                string lang = CoopL10n.CurrentLanguageCode;
+                if (_cachedNetworkModeTitles == null || _cachedLangForTitles != lang)
+                {
+                    RefreshCachedUiTitles(lang);
+                }
+                return _cachedNetworkModeTitles;
+            }
+        }
+
+        private void RefreshCachedUiTitles(string lang)
+        {
+            _cachedLangForTitles = lang;
+            _cachedTabTitles = new[]
+            {
+                CoopL10n.Tr("TAB_NETWORK"),
+                CoopL10n.Tr("TAB_CAREER"),
+                CoopL10n.Tr("TAB_COPILOT"),
+                CoopL10n.Tr("TAB_UNIVERSE")
+            };
+            _cachedNetworkModeTitles = new[]
+            {
+                CoopL10n.Tr("NET_MODE_HOST"),
+                CoopL10n.Tr("NET_MODE_JOIN")
+            };
+        }
 
         // Settings persistence & foolproof lock
         private readonly CoopSettings _settings = new CoopSettings();
@@ -220,11 +254,18 @@ namespace KSPCoop.Client
             Net.OnDisconnected += reason =>
             {
                 UnlockControls();
-                CoPilotInput?.RemoveCoPilotLocks();
+                CoPilotInput?.LeaveCurrentVessel();
+                VesselSync?.ResetSessionState();
+                CareerSync?.ResetSessionState();
+                TimeSync?.ResetSceneState();
+                _players.Clear();
+                _pendingCareerSnapshot = null;
+                _editorLaunchBlockedBy = string.Empty;
                 InputLockManager.RemoveControlLock("KSPCoop_PadOccupied");
                 InputLockManager.RemoveControlLock("KSPCoop_SaveLoadLock");
                 _statusMessage = CoopL10n.Tr("STATUS_DISCONNECTED_REASON", reason);
                 _transitioningToCareer = false;
+                CoopDiagnostics.Info("Net", 0, string.Empty, $"Disconnected: {reason}");
                 ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_DISCONNECTED_PREFIX", reason), 4f, ScreenMessageStyle.UPPER_CENTER);
 
                 if (!IsHosting && HighLogic.LoadedScene != GameScenes.MAINMENU)
@@ -718,6 +759,15 @@ namespace KSPCoop.Client
             {
                 Net.Disconnect();
             }
+            CoPilotInput?.LeaveCurrentVessel();
+            VesselSync?.ResetSessionState();
+            CareerSync?.ResetSessionState();
+            TimeSync?.ResetSceneState();
+            _players.Clear();
+            _pendingCareerSnapshot = null;
+            _editorLaunchBlockedBy = string.Empty;
+            InputLockManager.RemoveControlLock("KSPCoop_PadOccupied");
+            InputLockManager.RemoveControlLock("KSPCoop_SaveLoadLock");
             _statusMessage = CoopL10n.Tr("STATUS_SERVER_STOPPED");
         }
 
@@ -1044,8 +1094,11 @@ namespace KSPCoop.Client
                 else if (Updater.UpdateAvailable && !Updater.IsDownloading)
                 {
                     GUI.backgroundColor = Color.green;
-                    var btnStyle = new GUIStyle(GUI.skin.button) { wordWrap = true };
-                    if (GUILayout.Button(CoopL10n.Tr("BTN_UPDATE_AVAILABLE", Updater.LatestVersion), btnStyle, GUILayout.MaxWidth(396), GUILayout.MinHeight(28)))
+                    if (_updateButtonStyle == null)
+                    {
+                        _updateButtonStyle = new GUIStyle(GUI.skin.button) { wordWrap = true };
+                    }
+                    if (GUILayout.Button(CoopL10n.Tr("BTN_UPDATE_AVAILABLE", Updater.LatestVersion), _updateButtonStyle, GUILayout.MaxWidth(396), GUILayout.MinHeight(28)))
                     {
                         Updater.StartDownloadAndApply(true);
                     }

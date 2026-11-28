@@ -50,6 +50,7 @@ namespace KSPCoop.Tests
             TestAntiGriefVesselRemoveAndDisconnectPadCleanup();
             TestUpdateVersionHelper();
             TestSceneAuthorityReleaseAndStaleStateReject();
+            TestReconnectNoDuplicateVessels();
 
             Console.WriteLine("=================================================");
             Console.WriteLine($"Results: {_passed} Passed, {_failed} Failed.");
@@ -1048,6 +1049,64 @@ namespace KSPCoop.Tests
                         }
                     }
                     Assert(releasedToZero, "Vessel Authority Released to 0 When Pilot Exits Flight to Tracking Station");
+                }
+            }
+            finally
+            {
+                srv.Stop();
+            }
+        }
+
+        private static void TestReconnectNoDuplicateVessels()
+        {
+            Console.WriteLine("\n--- Testing Reconnect State Integrity & SequenceNumber Roundtrip ---");
+
+            var stPkt = new VesselStatePacket { VesselId = "seq-1", VesselName = "SeqShip", OwnerPlayerId = 2, SequenceNumber = 42, UniversalTime = 500.0, Situation = "ORBITING" };
+            byte[] framed = PacketSerializer.SerializeVesselState(stPkt);
+            using (var ms = new MemoryStream(framed))
+            {
+                NetPacket p = PacketSerializer.ReadFramedPacket(ms);
+                var dec = PacketSerializer.DeserializeVesselState(p.Payload);
+                Assert(dec.SequenceNumber == 42 && dec.VesselId == "seq-1", "VesselState SequenceNumber 42 Preserved");
+            }
+
+            var srv = new CoopServer("127.0.0.1", 0, string.Empty);
+            srv.Start();
+            try
+            {
+                using (var c1 = new TcpClient())
+                {
+                    c1.Connect("127.0.0.1", srv.BoundPort);
+                    var s1 = c1.GetStream();
+                    byte[] h1 = PacketSerializer.SerializeHandshakeRequest("Reconnector", "");
+                    s1.Write(h1, 0, h1.Length);
+                    PacketSerializer.ReadFramedPacket(s1); PacketSerializer.ReadFramedPacket(s1);
+
+                    byte[] vp = PacketSerializer.SerializeVesselProto(new VesselProtoPacket { VesselId = "rec-1", VesselName = "ReShip", VesselType = "Ship", ProtoNodeText = "VESSEL {}" });
+                    s1.Write(vp, 0, vp.Length);
+                    System.Threading.Thread.Sleep(50);
+                }
+
+                // Reconnect as a new session and verify server sends exactly 1 VesselProto for rec-1
+                using (var c2 = new TcpClient())
+                {
+                    c2.Connect("127.0.0.1", srv.BoundPort);
+                    var s2 = c2.GetStream();
+                    byte[] h2 = PacketSerializer.SerializeHandshakeRequest("Reconnector", "");
+                    s2.Write(h2, 0, h2.Length);
+                    System.Threading.Thread.Sleep(60);
+
+                    int protoCount = 0;
+                    while (s2.DataAvailable)
+                    {
+                        var pkt = PacketSerializer.ReadFramedPacket(s2);
+                        if (pkt.Type == PacketType.VesselProtoSync)
+                        {
+                            var v = PacketSerializer.DeserializeVesselProto(pkt.Payload);
+                            if (v.VesselId == "rec-1") protoCount++;
+                        }
+                    }
+                    Assert(protoCount == 1, "Reconnect Restores Vessel Once Without Duplicates");
                 }
             }
             finally

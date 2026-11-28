@@ -37,6 +37,7 @@ namespace KSPCoop.Client
             float now = Time.unscaledTime;
             if (LastLogTimes.TryGetValue(key, out float last) && (now - last) < minIntervalSeconds)
                 return;
+            if (LastLogTimes.Count > 500) LastLogTimes.Clear();
             LastLogTimes[key] = now;
             Info(category, playerId, vesselId, message);
         }

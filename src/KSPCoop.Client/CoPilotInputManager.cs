@@ -38,6 +38,8 @@ namespace KSPCoop.Client
             new Dictionary<int, RemoteInputEntry>();
 
         private readonly List<int> _staleKeys = new List<int>();
+        private readonly List<KeyValuePair<CoPilotRole, VesselControlInput>> _blendBuffer =
+            new List<KeyValuePair<CoPilotRole, VesselControlInput>>();
 
         public CoPilotRole LocalRole => _localRole;
         public string ActiveVesselId => _activeVesselId;
@@ -244,18 +246,18 @@ namespace KSPCoop.Client
             // 2. Mix local input with any active remote inputs from co-pilots
             if (_remoteInputs.Count > 0)
             {
-                var inputPairs = new List<KeyValuePair<CoPilotRole, VesselControlInput>>();
-                inputPairs.Add(new KeyValuePair<CoPilotRole, VesselControlInput>(_localRole, localInput));
+                _blendBuffer.Clear();
+                _blendBuffer.Add(new KeyValuePair<CoPilotRole, VesselControlInput>(_localRole, localInput));
 
                 foreach (var entry in _remoteInputs.Values)
                 {
                     if (entry.Role == CoPilotRole.Observer) continue;
-                    inputPairs.Add(new KeyValuePair<CoPilotRole, VesselControlInput>(entry.Role, entry.Input));
+                    _blendBuffer.Add(new KeyValuePair<CoPilotRole, VesselControlInput>(entry.Role, entry.Input));
                 }
 
-                if (inputPairs.Count > 1)
+                if (_blendBuffer.Count > 1)
                 {
-                    VesselControlInput blended = CoPilotInputMixer.BlendInputs(_activeVesselId, inputPairs, state.mainThrottle);
+                    VesselControlInput blended = CoPilotInputMixer.BlendInputs(_activeVesselId, _blendBuffer, state.mainThrottle);
 
                     state.pitch = blended.Pitch;
                     state.yaw = blended.Yaw;
@@ -280,7 +282,11 @@ namespace KSPCoop.Client
 
             CoPilotRole role = CoPilotRole.CoPilot;
             if (_remoteInputs.TryGetValue(input.PlayerId, out var existing))
+            {
+                if (input.SequenceNumber > 0 && existing.Input.SequenceNumber > 0 && input.SequenceNumber <= existing.Input.SequenceNumber)
+                    return;
                 role = existing.Role;
+            }
 
             _remoteInputs[input.PlayerId] = new RemoteInputEntry
             {

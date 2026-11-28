@@ -88,6 +88,19 @@ namespace KSPCoop.Client
             RefreshTrackedBaselines();
         }
 
+        public void ResetSessionState()
+        {
+            _applyingRemote = false;
+            _isSceneTransitioning = false;
+            _currentRevision = 1;
+            _pendingFacilityLevels.Clear();
+            _lastTrackedFacilities.Clear();
+            _lastTrackedTechs.Clear();
+            _lastTrackedContractStates.Clear();
+            _completedMilestones.Clear();
+            _lastTrackedKerbalHash = string.Empty;
+        }
+
         public void RefreshTrackedBaselines()
         {
             if (Funding.Instance != null) _lastTrackedFunds = Funding.Instance.Funds;

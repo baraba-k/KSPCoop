@@ -20,6 +20,7 @@ namespace KSPCoop.Client
         private Thread _connectThread;
         private volatile bool _connected;
         private volatile bool _connecting;
+        private int _connectionGen;
         private readonly object _sendLock = new object();
         private readonly ConcurrentQueue<NetPacket> _incoming = new ConcurrentQueue<NetPacket>();
         private readonly ConcurrentQueue<string> _disconnectQueue = new ConcurrentQueue<string>();
@@ -37,6 +38,7 @@ namespace KSPCoop.Client
         public void Connect(string host, int port, string playerName, string password = "", string dlcInfo = "")
         {
             Disconnect();
+            int myGen = Interlocked.Increment(ref _connectionGen);
             LocalPlayerName = string.IsNullOrWhiteSpace(playerName) ? "Kerbonaut" : playerName.Trim();
             _connecting = true;
 
@@ -82,31 +84,40 @@ namespace KSPCoop.Client
                         client.EndConnect(ar);
                     }
 
-                    if (!_connecting)
+                    if (!_connecting || myGen != Volatile.Read(ref _connectionGen))
                     {
                         try { client.Close(); } catch { }
                         return;
                     }
 
-                    _tcp = client;
-                    _stream = _tcp.GetStream();
-                    _connected = true;
-                    _connecting = false;
+                    lock (_sendLock)
+                    {
+                        _tcp = client;
+                        _stream = _tcp.GetStream();
+                        _connected = true;
+                        _connecting = false;
+                    }
 
-                    _readThread = new Thread(ReadLoop) { IsBackground = true, Name = "KSPCoop-NetRead" };
+                    _readThread = new Thread(() => ReadLoop(myGen)) { IsBackground = true, Name = "KSPCoop-NetRead" };
                     _readThread.Start();
 
                     Send(PacketSerializer.SerializeHandshakeRequest(LocalPlayerName, targetPass, PacketSerializer.ProtocolVersion, targetDlc));
                 }
                 catch (SocketException sex)
                 {
-                    _connecting = false;
-                    _connectErrorQueue.Enqueue(FormatSocketError(sex));
+                    if (myGen == Volatile.Read(ref _connectionGen))
+                    {
+                        _connecting = false;
+                        _connectErrorQueue.Enqueue(FormatSocketError(sex));
+                    }
                 }
                 catch (Exception ex)
                 {
-                    _connecting = false;
-                    _connectErrorQueue.Enqueue(ex.Message);
+                    if (myGen == Volatile.Read(ref _connectionGen))
+                    {
+                        _connecting = false;
+                        _connectErrorQueue.Enqueue(ex.Message);
+                    }
                 }
             })
             {
@@ -133,28 +144,39 @@ namespace KSPCoop.Client
 
         public void Disconnect()
         {
+            Interlocked.Increment(ref _connectionGen);
             _connecting = false;
             _connected = false;
-            try { _tcp?.Close(); } catch { }
-            _tcp = null;
-            _stream = null;
+            lock (_sendLock)
+            {
+                try { _tcp?.Close(); } catch { }
+                _tcp = null;
+                _stream = null;
+            }
+            while (_incoming.TryDequeue(out _)) { }
+            while (_disconnectQueue.TryDequeue(out _)) { }
+            while (_connectErrorQueue.TryDequeue(out _)) { }
             LocalPlayerId = 0;
         }
 
         public void Send(byte[] framedPacket)
         {
-            if (!IsConnected || framedPacket == null) return;
+            if (!_connected || framedPacket == null) return;
             try
             {
                 lock (_sendLock)
                 {
+                    if (!_connected || _stream == null) return;
                     _stream.Write(framedPacket, 0, framedPacket.Length);
                 }
             }
             catch (Exception ex)
             {
-                _connected = false;
-                _disconnectQueue.Enqueue(ex.Message);
+                if (_connected)
+                {
+                    _connected = false;
+                    _disconnectQueue.Enqueue(ex.Message);
+                }
             }
         }
 
@@ -169,7 +191,7 @@ namespace KSPCoop.Client
         public void DrainMainThreadQueue()
         {
             int processed = 0;
-            while (processed < 100 && _incoming.TryDequeue(out NetPacket pkt))
+            while (processed < 250 && _incoming.TryDequeue(out NetPacket pkt))
             {
                 OnPacketReceived?.Invoke(pkt);
                 processed++;
@@ -186,13 +208,16 @@ namespace KSPCoop.Client
             }
         }
 
-        private void ReadLoop()
+        private void ReadLoop(int myGen)
         {
             try
             {
-                while (_connected && _tcp != null && _tcp.Connected)
+                while (_connected && myGen == Volatile.Read(ref _connectionGen))
                 {
-                    NetPacket pkt = PacketSerializer.ReadFramedPacket(_stream);
+                    NetworkStream stream = _stream;
+                    TcpClient tcp = _tcp;
+                    if (stream == null || tcp == null || !tcp.Connected) break;
+                    NetPacket pkt = PacketSerializer.ReadFramedPacket(stream);
                     if (pkt == null) break;
                     _incoming.Enqueue(pkt);
                 }
@@ -200,11 +225,12 @@ namespace KSPCoop.Client
             catch (IOException) { }
             catch (Exception ex)
             {
-                if (_connected) _disconnectQueue.Enqueue(ex.Message);
+                if (_connected && myGen == Volatile.Read(ref _connectionGen))
+                    _disconnectQueue.Enqueue(ex.Message);
             }
             finally
             {
-                if (_connected)
+                if (_connected && myGen == Volatile.Read(ref _connectionGen))
                 {
                     _connected = false;
                     _disconnectQueue.Enqueue("Connection closed by server.");
