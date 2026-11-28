@@ -238,7 +238,9 @@ namespace KSPCoop.Client
             {
                 CoPilotRole role = (!string.IsNullOrEmpty(_intendedBoardVesselId) && _intendedBoardVesselId == vid)
                     ? _intendedBoardRole
-                    : CoPilotRole.Observer;
+                    : (CoPilotInput != null && CoPilotInput.LocalRole != CoPilotRole.Pilot && CoPilotInput.LocalRole != CoPilotRole.Observer
+                        ? CoPilotInput.LocalRole
+                        : CoPilotRole.CoPilot);
                 CoPilotInput.JoinVesselAsCoPilot(vid, role);
                 if (role == CoPilotRole.Observer)
                     ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_JOINED_OBSERVER"), 4f, ScreenMessageStyle.UPPER_CENTER);
@@ -566,6 +568,19 @@ namespace KSPCoop.Client
             VesselSync?.Update();
             CareerSync?.Update();
 
+            // Pending co-pilot board: stay on the current ship until the remote pose is fresh.
+            // This prevents loading a stale ProtoVessel on the ground.
+            if (!string.IsNullOrEmpty(_pendingBoardVesselId)
+                && HighLogic.LoadedScene == GameScenes.FLIGHT
+                && VesselSync != null
+                && VesselSync.HasFreshInterpolationTarget(_pendingBoardVesselId, 2.0f))
+            {
+                string boardTarget = _pendingBoardVesselId;
+                CoPilotRole boardRole = _pendingBoardRole;
+                _pendingBoardVesselId = string.Empty;
+                SwitchToVesselAsCoPilot(boardTarget, boardRole);
+            }
+
             // Delayed quickload reload in Flight so incoming ProtoVessels finish applying first
             if (_pendingQuickloadFocusAt > 0f && Time.unscaledTime >= _pendingQuickloadFocusAt)
             {
@@ -631,6 +646,17 @@ namespace KSPCoop.Client
                     // L1: Prevent Co-Pilot or Observer from reverting another player's vessel
                     FlightDriver.CanRevertToPostInit = false;
                     FlightDriver.CanRevertToPrelaunch = false;
+
+                    // A scene reload can drop the input manager's join state while the
+                    // vessel sync target survives. Re-join so OnFlyByWire keeps sending
+                    // the co-pilot's controls instead of silently doing nothing.
+                    if (CoPilotInput != null && CoPilotInput.ActiveVesselId != activeVid)
+                    {
+                        CoPilotRole role = (!string.IsNullOrEmpty(_intendedBoardVesselId) && _intendedBoardVesselId == activeVid)
+                            ? _intendedBoardRole
+                            : CoPilotRole.CoPilot;
+                        CoPilotInput.JoinVesselAsCoPilot(activeVid, role);
+                    }
                 }
                 else if (VesselSync != null && VesselSync.HasAuthority(activeVid))
                 {
@@ -1424,6 +1450,7 @@ namespace KSPCoop.Client
                 p.PlayerId != Net.LocalPlayerId
                 && string.Equals(p.SceneName, "FLIGHT", StringComparison.OrdinalIgnoreCase)
                 && p.ActiveVesselId == vesselId);
+            bool hasFreshPose = VesselSync != null && VesselSync.HasFreshInterpolationTarget(vesselId, 2.0f);
 
             if (hasLivePilot)
             {
@@ -1484,7 +1511,13 @@ namespace KSPCoop.Client
 
             bool forceNow = _pendingBoardForceNow;
             _pendingBoardForceNow = false;
-            if (vesselIdx >= 0 && (forceNow || !hasLivePilot || HighLogic.LoadedScene == GameScenes.FLIGHT))
+            bool canLoadNow = vesselIdx >= 0
+                && (forceNow || !hasLivePilot || HighLogic.LoadedScene == GameScenes.FLIGHT);
+            // Never load a remote ship from a stale ProtoVessel. If the friend is still
+            // flying, wait until a recent state packet has refreshed its live pose.
+            if (hasLivePilot && !hasFreshPose)
+                canLoadNow = false;
+            if (canLoadNow)
             {
                 _pendingBoardVesselId = string.Empty;
                 ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_LOADING_CREW_VESSEL"), 4f, ScreenMessageStyle.UPPER_CENTER);

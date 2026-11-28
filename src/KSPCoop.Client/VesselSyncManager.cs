@@ -113,6 +113,7 @@ namespace KSPCoop.Client
         private float _lastScienceCheckTime = 0f;
 
         private float _lastDebrisSendUnscaledTime = 0f;
+        private float _lastDedupeTime = 0f;
         private long _stateSequenceNumber = 0;
 
         public void ResetSessionState()
@@ -483,6 +484,18 @@ namespace KSPCoop.Client
             return !string.IsNullOrEmpty(_coPilotVesselId) && _coPilotVesselId == vesselId;
         }
 
+        // A scene switch may only load a remote vessel when its live pose is recent.
+        // Loading a stale ProtoVessel spawned the friend's flying ship on the ground,
+        // where it exploded three seconds later.
+        public bool HasFreshInterpolationTarget(string vesselId, float maxAgeSeconds)
+        {
+            return !string.IsNullOrEmpty(vesselId)
+                && _interpCache.TryGetValue(vesselId, out InterpolationTarget t)
+                && t != null
+                && t.Body != null
+                && (Time.unscaledTime - t.ReceivedUnscaledTime) <= maxAgeSeconds;
+        }
+
         public bool IsRemoteOwned(string vesselId)
         {
             if (_authorities.TryGetValue(vesselId, out int owner))
@@ -679,6 +692,15 @@ namespace KSPCoop.Client
             // unloaded remote vessels glued to their authoritative orbit / surface point.
             UpdateUnloadedVesselAnchors(false);
 
+            // Duplicate Vessel instances and leftover remote debris each render their own
+            // orbit line, which showed up as a third/flickering trajectory on the map.
+            if (Time.unscaledTime - _lastDedupeTime > 5.0f)
+            {
+                _lastDedupeTime = Time.unscaledTime;
+                DedupeVesselsByGuid();
+                PurgeRemoteDebrisTrajectories();
+            }
+
             Vessel active = FlightGlobals.ActiveVessel;
             if (active != null)
             {
@@ -686,7 +708,8 @@ namespace KSPCoop.Client
 
                 // Detect if locally owned active vessel died/exploded in flight (even if FlightResultsDialog is open)
                 if ((active.state == Vessel.State.DEAD || (active.loaded && active.parts != null && active.parts.Count == 0))
-                    && HasAuthority(vid) && !IsActingAsCoPilotOn(vid) && Time.unscaledTime > _dockSuppressUntil)
+                    && HasAuthority(vid) && !IsActingAsCoPilotOn(vid) && Time.unscaledTime > _dockSuppressUntil
+                    && !IsRecentlyRemoved(vid))
                 {
                     SendRemoveById(vid, isDestroyed: active.vesselType != VesselType.EVA);
                 }
@@ -1837,6 +1860,19 @@ namespace KSPCoop.Client
                 Vessel v = FindVesselByGuid(guid);
                 if (v == null || v.state == Vessel.State.DEAD) continue;
 
+                // Debris stays on rails and unloaded. KSP's own Vessel.Update was packing
+                // and unpacking it every physics tick because its pack/unpack thresholds sat
+                // exactly at the 2.5 km visual range, which produced the persistentId churn
+                // and the endless crash-through-terrain explosions.
+                if (!isActive && v.vesselType == VesselType.Debris)
+                {
+                    TuneVesselRanges(v, false);
+                    if (!v.packed) { try { v.GoOnRails(); } catch { } }
+                    if (v.loaded) { try { v.Unload(); } catch { } }
+                    SetRemotePrecalcEnabled(v, false);
+                    continue;
+                }
+
                 // E2 Distance Guard: Load 3D mesh & engine plumes up to 50km.
                 // While the local player is still on the LaunchPad we must NOT auto-load a
                 // remote craft that is also sitting on the pad (stale proto coordinates can
@@ -1895,10 +1931,32 @@ namespace KSPCoop.Client
                 {
                     if (isActive && IsActingAsCoPilotOn(vid))
                     {
-                        _coPilotVesselId = string.Empty;
-                        v.gravityMultiplier = 1.0;
-                        SetVesselPartsKinematic(v, false);
-                        CoopDiagnostics.Warn("CoPilot", _net.LocalPlayerId, vid, "Telemetry timed out (>2.5s); restored native PhysX.");
+                        // Do not hand the ship back to native physics on a short network gap.
+                        // That dropped the co-pilot ship to the ground and exploded it about
+                        // three seconds after boarding. Hold the last authoritative pose and
+                        // keep it kinematic until telemetry returns or the pilot really leaves.
+                        v.gravityMultiplier = 0.0;
+                        SetVesselPartsKinematic(v, true);
+                        if (v.precalc != null) v.precalc.enabled = false;
+
+                        double lostFor = Time.unscaledTime - t.ReceivedUnscaledTime;
+                        if (lostFor > 15.0)
+                        {
+                            _coPilotVesselId = string.Empty;
+                            v.gravityMultiplier = 1.0;
+                            SetVesselPartsKinematic(v, false);
+                            if (v.precalc != null) v.precalc.enabled = true;
+                            CoopDiagnostics.Warn("CoPilot", _net.LocalPlayerId, vid, "Telemetry lost (>15s); released Co-Pilot.");
+                        }
+                        else
+                        {
+                            if (!_lastProtoRequestedAt.TryGetValue(vid, out float lastReq) || Time.unscaledTime - lastReq > 2.0f)
+                            {
+                                _lastProtoRequestedAt[vid] = Time.unscaledTime;
+                                RequestFreshProto(vid);
+                            }
+                            continue;
+                        }
                     }
                     else if (!isActive && !v.packed)
                     {
@@ -2619,7 +2677,12 @@ namespace KSPCoop.Client
         private static bool EnsureOrbitRenderer(Vessel v)
         {
             if (v == null || !IsSyncableVesselType(v.vesselType)) return false;
-            if (v.orbitRenderer == null && MapView.fetch != null)
+            // KSP may already have attached a renderer to the OrbitDriver even when the
+            // Vessel.orbitRenderer property reads null. Adding another one drew a second
+            // trajectory line for the same ship.
+            if (v.orbitRenderer != null) return false;
+            if (v.orbitDriver != null && v.orbitDriver.Renderer != null) return false;
+            if (MapView.fetch != null)
             {
                 try
                 {
@@ -2777,6 +2840,10 @@ namespace KSPCoop.Client
             if (protoPkt == null || string.IsNullOrEmpty(protoPkt.VesselId)) return;
             if (Enum.TryParse(protoPkt.VesselType, out VesselType parsedVt) && !IsSyncableVesselType(parsedVt))
                 return;
+            // Debris is purely local. Syncing it created ghost "Обломки" that were loaded at
+            // stale surface coordinates, fell through terrain and exploded next to the other
+            // player, plus an extra trajectory line on the map.
+            if (parsedVt == VesselType.Debris) return;
             if (_recentlyRemovedUntil.TryGetValue(protoPkt.VesselId, out float remUntil) && Time.unscaledTime < remUntil)
                 return;
 
@@ -3216,20 +3283,20 @@ namespace KSPCoop.Client
                 if (Guid.TryParse(vesselId, out Guid guid))
                 {
                     Vessel v = FlightGlobals.Vessels != null ? FlightGlobals.Vessels.Find(x => x.id == guid) : null;
-                    if (v != null)
+                    bool isActive = v != null && FlightGlobals.ActiveVessel == v;
+                    if (v != null && !isActive)
                     {
-                        bool isActive = FlightGlobals.ActiveVessel == v;
                         // Never play a remote explosion on this client. The old code called
                         // parts[0].explode(), which produced the "something exploded next to me"
                         // bug whenever a friend's launch clamps/debris were removed near the pad.
                         // Remote destruction is a bookkeeping event, not local damage.
-                        if (!isActive || wasCoPilot)
-                        {
-                            try { v.Die(); } catch { }
-                        }
+                        try { v.Die(); } catch { }
                     }
 
-                    if (HighLogic.CurrentGame?.flightState?.protoVessels != null)
+                    // An active vessel is never killed by a remote bookkeeping packet. That
+                    // destroyed the ship under the second pilot and produced the "teleported
+                    // to the ground and exploded after 3 s" report.
+                    if (!isActive && HighLogic.CurrentGame?.flightState?.protoVessels != null)
                     {
                         HighLogic.CurrentGame.flightState.protoVessels.RemoveAll(p => p != null && p.vesselID == guid);
                     }
@@ -3339,9 +3406,24 @@ namespace KSPCoop.Client
             if (HighLogic.LoadedScene != GameScenes.FLIGHT) return;
             if (v.state == Vessel.State.DEAD) return;
             if (!IsSyncableVesselType(v.vesselType)) return;
+            // Debris never leaves the client that created it. Sending protos for every
+            // explosion fragment caused the proto flood, persistentId churn and phantom
+            // crash-through-terrain explosions reported in the field log.
+            if (v.vesselType == VesselType.Debris) return;
 
             string vid = v.id.ToString();
             if (!force && IsActingAsCoPilotOn(vid)) return;
+
+            // Vessel.Initialize fires onVesselCreate before the EVA has a name/root part.
+            // Sending that half-built proto produced "Input is null for field 'name'" and
+            // an invalid orbit on the other client, so the kerbal never appeared.
+            if (v.vesselType == VesselType.EVA
+                && (string.IsNullOrEmpty(v.vesselName) || v.rootPart == null || v.parts == null || v.parts.Count == 0))
+            {
+                _forceProtoSyncVids.Add(vid);
+                _pendingProtoSendAt[vid] = Time.unscaledTime + 0.5f;
+                return;
+            }
 
             // Hard per-vessel send limiter. OnVesselWasModified can fire many times per
             // physics frame for debris, and without this the two clients echo ProtoVessels
@@ -3452,6 +3534,14 @@ namespace KSPCoop.Client
             TuneVesselRanges(v, v == FlightGlobals.ActiveVessel);
             // Never send prelaunch background / editor crafts (but always sync EVA Kerbals spawned on LaunchPad!)
             if (v != FlightGlobals.ActiveVessel && v.situation == Vessel.Situations.PRELAUNCH && v.vesselType != VesselType.EVA) return;
+            if (v.vesselType == VesselType.EVA)
+            {
+                // Wait until FlightEVA finishes Vessel.Initialize (name, root part, crew).
+                string evaVid = v.id.ToString();
+                _forceProtoSyncVids.Add(evaVid);
+                _pendingProtoSendAt[evaVid] = Time.unscaledTime + 0.5f;
+                return;
+            }
             SendVesselProto(v);
         }
 
@@ -3572,9 +3662,11 @@ namespace KSPCoop.Client
                 _localEvaVids.Add(evaVid);
                 RequestAuthority(evaVid, true);
                 SendVesselProto(evaV, true);
-                // Re-send after FlightEVA.SwitchToEVAVesselWhenReady finishes initializing EVA Lat/Lon/Alt/Situation
+                // Re-send after FlightEVA.SwitchToEVAVesselWhenReady finishes initializing EVA Lat/Lon/Alt/Situation.
+                // One second also covers the case where the first proto arrived before the kerbal
+                // existed on the remote client and was dropped.
                 _forceProtoSyncVids.Add(evaVid);
-                _pendingProtoSendAt[evaVid] = Time.unscaledTime + 0.25f;
+                _pendingProtoSendAt[evaVid] = Time.unscaledTime + 1.0f;
             }
         }
 
@@ -3820,7 +3912,7 @@ namespace KSPCoop.Client
             if (HighLogic.LoadedScene != GameScenes.FLIGHT) return;
             if (Time.unscaledTime < _dockSuppressUntil) return;
             string vid = v.id.ToString();
-            if (IsActingAsCoPilotOn(vid)) return;
+            if (IsActingAsCoPilotOn(vid) || IsRecentlyRemoved(vid)) return;
 
             if (HasAuthority(vid) && IsSyncableVesselType(v.vesselType))
             {
@@ -3835,7 +3927,7 @@ namespace KSPCoop.Client
             if (HighLogic.LoadedScene != GameScenes.FLIGHT) return;
             if (Time.unscaledTime < _dockSuppressUntil) return;
             string vid = v.id.ToString();
-            if (IsActingAsCoPilotOn(vid)) return;
+            if (IsActingAsCoPilotOn(vid) || IsRecentlyRemoved(vid)) return;
 
             // Remove if destroyed in flight and we own it!
             if ((v.state == Vessel.State.DEAD || v == FlightGlobals.ActiveVessel) && HasAuthority(vid) && IsSyncableVesselType(v.vesselType))
@@ -3883,6 +3975,41 @@ namespace KSPCoop.Client
                     }
                     catch { }
                 }
+            }
+        }
+
+        // Debris is local-only now. Remove leftovers received from older clients so they
+        // stop drawing extra map trajectories and crashing through terrain in a loop.
+        private void PurgeRemoteDebrisTrajectories()
+        {
+            if (HighLogic.CurrentGame?.flightState?.protoVessels != null)
+            {
+                var protos = HighLogic.CurrentGame.flightState.protoVessels;
+                for (int i = protos.Count - 1; i >= 0; i--)
+                {
+                    ProtoVessel pv = protos[i];
+                    if (pv == null || pv.vesselType != VesselType.Debris) continue;
+                    string pvid = pv.vesselID.ToString();
+                    if (IsRemoteOwned(pvid) || _remoteOwners.ContainsKey(pvid))
+                        protos.RemoveAt(i);
+                }
+            }
+
+            if (FlightGlobals.Vessels == null) return;
+            for (int i = FlightGlobals.Vessels.Count - 1; i >= 0; i--)
+            {
+                Vessel dv = FlightGlobals.Vessels[i];
+                if (dv == null || dv.vesselType != VesselType.Debris || dv == FlightGlobals.ActiveVessel) continue;
+                string dvid = dv.id.ToString();
+                if (!IsRemoteOwned(dvid) && !_remoteOwners.ContainsKey(dvid)) continue;
+                try
+                {
+                    if (dv.loaded) dv.Unload();
+                    FlightGlobals.RemoveVessel(dv);
+                    if (dv.gameObject != null) UnityEngine.Object.Destroy(dv.gameObject);
+                    CoopDiagnostics.Info("Debris", 0, dvid, "Removed remote debris trajectory.");
+                }
+                catch { }
             }
         }
 
@@ -3935,8 +4062,16 @@ namespace KSPCoop.Client
             SendRemoveById(vid, isDestroyed: false);
         }
 
+        private bool IsRecentlyRemoved(string vid)
+        {
+            return !string.IsNullOrEmpty(vid)
+                && _recentlyRemovedUntil.TryGetValue(vid, out float until)
+                && Time.unscaledTime < until;
+        }
+
         private void SendRemoveById(string vid, bool isDestroyed)
         {
+            _recentlyRemovedUntil[vid] = Time.unscaledTime + 8.0f;
             _net.Send(PacketSerializer.FramePacket(PacketType.VesselRemove, bw =>
             {
                 PacketSerializer.WriteString(bw, vid);
