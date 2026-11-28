@@ -49,6 +49,9 @@ namespace KSPCoop.Client
             GameEvents.onKerbalStatusChanged.Add(OnKerbalStatusChanged);
             GameEvents.onKerbalTypeChanged.Add(OnKerbalTypeChanged);
             GameEvents.onKerbalLevelUp.Add(OnKerbalChanged);
+            GameEvents.onEditorStarted.Add(OnEditorRefreshCrew);
+            GameEvents.onEditorScreenChange.Add(OnEditorScreenChange);
+            GameEvents.onEditorShipCrewModified.Add(OnEditorCrewModified);
             GameEvents.onGameSceneLoadRequested.Add(OnSceneLoadRequested);
             GameEvents.onLevelWasLoadedGUIReady.Add(OnLevelLoaded);
             GameEvents.OnProgressComplete.Add(OnProgressComplete);
@@ -72,6 +75,9 @@ namespace KSPCoop.Client
             GameEvents.onKerbalStatusChanged.Remove(OnKerbalStatusChanged);
             GameEvents.onKerbalTypeChanged.Remove(OnKerbalTypeChanged);
             GameEvents.onKerbalLevelUp.Remove(OnKerbalChanged);
+            GameEvents.onEditorStarted.Remove(OnEditorRefreshCrew);
+            GameEvents.onEditorScreenChange.Remove(OnEditorScreenChange);
+            GameEvents.onEditorShipCrewModified.Remove(OnEditorCrewModified);
             GameEvents.onGameSceneLoadRequested.Remove(OnSceneLoadRequested);
             GameEvents.onLevelWasLoadedGUIReady.Remove(OnLevelLoaded);
             GameEvents.OnProgressComplete.Remove(OnProgressComplete);
@@ -86,6 +92,28 @@ namespace KSPCoop.Client
         {
             _isSceneTransitioning = false;
             RefreshTrackedBaselines();
+            if (HighLogic.LoadedSceneIsEditor)
+            {
+                StripUnavailableCrewFromEditorDialog();
+            }
+        }
+
+        private void OnEditorRefreshCrew()
+        {
+            if (HighLogic.LoadedSceneIsEditor)
+                StripUnavailableCrewFromEditorDialog();
+        }
+
+        private void OnEditorScreenChange(EditorScreen screen)
+        {
+            if (screen == EditorScreen.Crew)
+                StripUnavailableCrewFromEditorDialog();
+        }
+
+        private void OnEditorCrewModified(VesselCrewManifest manifest)
+        {
+            if (HighLogic.LoadedSceneIsEditor)
+                StripUnavailableCrewFromEditorDialog();
         }
 
         public void ResetSessionState()
@@ -752,6 +780,11 @@ namespace KSPCoop.Client
                 {
                     pcm = roster.GetNewKerbal(ProtoCrewMember.KerbalType.Crew);
                     pcm.ChangeName(kr.Name);
+                    if (roster[kr.Name] == null)
+                    {
+                        try { roster.Remove(pcm); } catch { }
+                        continue;
+                    }
                 }
 
                 KerbalRoster.SetExperienceTrait(pcm, string.IsNullOrEmpty(kr.Trait) ? "Pilot" : kr.Trait);
@@ -775,39 +808,70 @@ namespace KSPCoop.Client
                 pcm.veteran = kr.IsVeteran;
             }
 
-            if (HighLogic.LoadedSceneIsEditor && KSP.UI.CrewAssignmentDialog.Instance != null)
+            if (HighLogic.LoadedSceneIsEditor)
             {
-                try
+                StripUnavailableCrewFromEditorDialog();
+            }
+        }
+
+        private static HashSet<string> CollectAssignedFlightCrewNames()
+        {
+            var assigned = new HashSet<string>(StringComparer.Ordinal);
+            var pList = HighLogic.CurrentGame?.flightState?.protoVessels;
+            if (pList != null)
+            {
+                for (int i = 0; i < pList.Count; i++)
                 {
-                    var dialog = KSP.UI.CrewAssignmentDialog.Instance;
-                    var manifest = dialog.GetManifest();
-                    if (manifest != null)
+                    var pv = pList[i];
+                    if (pv?.protoPartSnapshots == null) continue;
+                    for (int p = 0; p < pv.protoPartSnapshots.Count; p++)
                     {
-                        bool changed = false;
-                        var crewList = manifest.GetAllCrew(false);
-                        for (int i = 0; i < crewList.Count; i++)
+                        var names = pv.protoPartSnapshots[p]?.protoCrewNames;
+                        if (names == null) continue;
+                        for (int c = 0; c < names.Count; c++)
                         {
-                            var seated = crewList[i];
-                            if (seated == null) continue;
-                            if (seated.rosterStatus != ProtoCrewMember.RosterStatus.Available)
-                            {
-                                var pcmPart = manifest.GetPartForCrew(seated);
-                                if (pcmPart != null)
-                                {
-                                    pcmPart.RemoveCrew(seated.name);
-                                    changed = true;
-                                }
-                            }
-                        }
-                        if (changed)
-                        {
-                            ScreenMessages.PostScreenMessage("[Co-op] Выбранный кербонавт уже в полёте с другим игроком.", 4f, ScreenMessageStyle.UPPER_CENTER);
+                            if (!string.IsNullOrEmpty(names[c]))
+                                assigned.Add(names[c]);
                         }
                     }
+                }
+            }
+            return assigned;
+        }
+
+        private void StripUnavailableCrewFromEditorDialog()
+        {
+            if (KSP.UI.CrewAssignmentDialog.Instance == null) return;
+            try
+            {
+                var dialog = KSP.UI.CrewAssignmentDialog.Instance;
+                var manifest = dialog.GetManifest();
+                if (manifest == null) return;
+
+                var flightAssigned = CollectAssignedFlightCrewNames();
+                bool changed = false;
+                var crewList = manifest.GetAllCrew(false);
+                for (int i = 0; i < crewList.Count; i++)
+                {
+                    var seated = crewList[i];
+                    if (seated == null) continue;
+                    if (seated.rosterStatus != ProtoCrewMember.RosterStatus.Available || flightAssigned.Contains(seated.name))
+                    {
+                        var pcmPart = manifest.GetPartForCrew(seated);
+                        if (pcmPart != null)
+                        {
+                            pcmPart.RemoveCrew(seated.name);
+                            changed = true;
+                        }
+                    }
+                }
+                if (changed)
+                {
+                    ScreenMessages.PostScreenMessage("[Co-op] Выбранный кербонавт уже в полёте с другим игроком.", 4f, ScreenMessageStyle.UPPER_CENTER);
                     dialog.RefreshCrewLists(manifest, true, false);
                 }
-                catch { }
             }
+            catch { }
         }
 
         public void SendChecksumVerification()

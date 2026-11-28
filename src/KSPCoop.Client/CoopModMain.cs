@@ -1438,28 +1438,17 @@ namespace KSPCoop.Client
 
             if (HighLogic.LoadedScene == GameScenes.FLIGHT)
             {
-                if (v == null && vesselIdx >= 0)
-                {
-                    ProtoVessel pv = HighLogic.CurrentGame.flightState.protoVessels[vesselIdx];
-                    pv.Load(HighLogic.CurrentGame.flightState);
-                    if (pv.vesselRef != null)
-                    {
-                        if (!FlightGlobals.Vessels.Contains(pv.vesselRef))
-                            FlightGlobals.AddVessel(pv.vesselRef);
-                        try { pv.vesselRef.Load(); pv.vesselRef.GoOffRails(); } catch { }
-                        v = pv.vesselRef;
-                    }
-                }
+                bool canSwitchInline = v != null
+                    && v != FlightGlobals.ActiveVessel
+                    && v.loaded
+                    && !v.packed
+                    && v.rootPart != null
+                    && FlightGlobals.ActiveVessel != null
+                    && v.mainBody == FlightGlobals.ActiveVessel.mainBody
+                    && (v.GetWorldPos3D() - FlightGlobals.ActiveVessel.GetWorldPos3D()).sqrMagnitude < 2000.0 * 2000.0;
 
-                if (v != null)
+                if (canSwitchInline)
                 {
-                    try
-                    {
-                        if (!v.loaded)
-                            v.Load();
-                        v.GoOffRails();
-                    }
-                    catch { }
                     FlightGlobals.ForceSetActiveVessel(v);
                     try
                     {
@@ -1473,9 +1462,24 @@ namespace KSPCoop.Client
                 }
             }
 
+            if (HighLogic.LoadedScene == GameScenes.FLIGHT && FlightGlobals.ActiveVessel != null)
+            {
+                string oldVid = FlightGlobals.ActiveVessel.id.ToString();
+                if (oldVid != vesselId && VesselSync.HasAuthority(oldVid))
+                {
+                    VesselSync.RequestAuthority(oldVid, false);
+                }
+                VesselSync.PrepareProtoVesselsForSceneSwitch();
+                vesselIdx = -1;
+                if (HighLogic.CurrentGame.flightState?.protoVessels != null)
+                {
+                    vesselIdx = HighLogic.CurrentGame.flightState.protoVessels.FindIndex(pv => pv != null && pv.vesselID == guid);
+                }
+            }
+
             bool forceNow = _pendingBoardForceNow;
             _pendingBoardForceNow = false;
-            if (vesselIdx >= 0 && (forceNow || !hasLivePilot || (HighLogic.LoadedScene == GameScenes.FLIGHT && v != null)))
+            if (vesselIdx >= 0 && (forceNow || !hasLivePilot || HighLogic.LoadedScene == GameScenes.FLIGHT))
             {
                 _pendingBoardVesselId = string.Empty;
                 ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_LOADING_CREW_VESSEL"), 4f, ScreenMessageStyle.UPPER_CENTER);
