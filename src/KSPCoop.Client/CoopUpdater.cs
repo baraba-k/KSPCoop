@@ -16,7 +16,7 @@ namespace KSPCoop.Client
     /// </summary>
     public class CoopUpdater
     {
-        public const string CurrentVersion = "1.0.5";
+        public const string CurrentVersion = "1.0.6";
 
         public string RepoSlug { get; set; } = UpdateVersionHelper.DefaultGitHubRepo;
 
@@ -144,10 +144,20 @@ namespace KSPCoop.Client
             string updateDir = Path.Combine(kspRoot, "GameData", "KSPCoop", "Update");
             string zipPath = Path.Combine(updateDir, UpdateVersionHelper.ReleaseAssetName);
             string extractDir = Path.Combine(updateDir, "extracted");
-            string pluginsDir = Path.Combine(kspRoot, "GameData", "KSPCoop", "Plugins");
-            string batPath = Path.Combine(updateDir, "apply_update.bat");
+            string assemblyDir = Path.GetDirectoryName(typeof(CoopUpdater).Assembly.Location);
+            string pluginsDir = !string.IsNullOrEmpty(assemblyDir)
+                ? assemblyDir
+                : Path.Combine(kspRoot, "GameData", "KSPCoop", "Plugins");
+            string ps1Path = Path.Combine(updateDir, "apply_update.ps1");
             int currentPid = Process.GetCurrentProcess().Id;
             string kspExe = Path.Combine(kspRoot, "KSP_x64.exe");
+            try
+            {
+                string mainMod = Process.GetCurrentProcess().MainModule?.FileName;
+                if (!string.IsNullOrEmpty(mainMod) && File.Exists(mainMod))
+                    kspExe = mainMod;
+            }
+            catch { }
 
             ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -191,12 +201,13 @@ namespace KSPCoop.Client
                         throw new InvalidDataException(CoopL10n.Tr("UPDATER_CORRUPT"));
                     }
 
-                    WriteApplyBatchScript(batPath, currentPid, zipPath, extractDir, pluginsDir, kspExe, restartKsp);
+                    WriteApplyPowerShellScript(ps1Path, currentPid, zipPath, extractDir, pluginsDir, kspExe, restartKsp);
 
                     StatusText = CoopL10n.Tr("UPDATER_APPLYING");
                     var psi = new ProcessStartInfo
                     {
-                        FileName = batPath,
+                        FileName = "powershell.exe",
+                        Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{ps1Path}\"",
                         WorkingDirectory = updateDir,
                         UseShellExecute = true,
                         WindowStyle = ProcessWindowStyle.Minimized
@@ -215,8 +226,13 @@ namespace KSPCoop.Client
             });
         }
 
-        private static void WriteApplyBatchScript(
-            string batPath,
+        private static string EscapePsSingleQuote(string value)
+        {
+            return (value ?? string.Empty).Replace("'", "''");
+        }
+
+        private static void WriteApplyPowerShellScript(
+            string ps1Path,
             int pid,
             string zipPath,
             string extractDir,
@@ -224,31 +240,54 @@ namespace KSPCoop.Client
             string kspExe,
             bool restartKsp)
         {
+            string logPath = Path.Combine(Path.GetDirectoryName(ps1Path) ?? string.Empty, "update.log");
             var sb = new StringBuilder();
-            sb.AppendLine("@echo off");
-            sb.AppendLine("chcp 65001 >nul");
-            sb.AppendLine("echo Waiting for KSP to exit...");
-            sb.AppendLine(":waitloop");
-            sb.AppendLine($"tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul");
-            sb.AppendLine("if %errorlevel%==0 (");
-            sb.AppendLine("    timeout /t 1 /nobreak >nul");
-            sb.AppendLine("    goto waitloop");
-            sb.AppendLine(")");
-            sb.AppendLine("timeout /t 1 /nobreak >nul");
-            sb.AppendLine($"if exist \"{extractDir}\" rmdir /s /q \"{extractDir}\"");
-            sb.AppendLine($"powershell -NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive -Path '{zipPath}' -DestinationPath '{extractDir}' -Force\"");
-            sb.AppendLine($"if exist \"{extractDir}\\GameData\\KSPCoop\\Plugins\" (");
-            sb.AppendLine($"    xcopy /Y /E /I \"{extractDir}\\GameData\\KSPCoop\\Plugins\\*\" \"{pluginsDir}\\\" >nul");
-            sb.AppendLine(")");
-            sb.AppendLine($"if exist \"{extractDir}\" rmdir /s /q \"{extractDir}\"");
-            sb.AppendLine($"if exist \"{zipPath}\" del /f /q \"{zipPath}\"");
+            sb.AppendLine("$ErrorActionPreference = 'Stop'");
+            sb.AppendLine($"$logFile = '{EscapePsSingleQuote(logPath)}'");
+            sb.AppendLine($"$kspPid = {pid}");
+            sb.AppendLine($"$zipPath = '{EscapePsSingleQuote(zipPath)}'");
+            sb.AppendLine($"$extractDir = '{EscapePsSingleQuote(extractDir)}'");
+            sb.AppendLine($"$pluginsDir = '{EscapePsSingleQuote(pluginsDir)}'");
+            sb.AppendLine($"$kspExe = '{EscapePsSingleQuote(kspExe)}'");
+            sb.AppendLine("function Log($msg) { Add-Content -Path $logFile -Value (\"[\" + (Get-Date -Format 'HH:mm:ss') + \"] \" + $msg) -Encoding UTF8 }");
+            sb.AppendLine("if (Test-Path $logFile) { Remove-Item $logFile -Force -ErrorAction SilentlyContinue }");
+            sb.AppendLine("try {");
+            sb.AppendLine("    Log 'Waiting for KSP process to exit...'");
+            sb.AppendLine("    Wait-Process -Id $kspPid -Timeout 30 -ErrorAction SilentlyContinue");
+            sb.AppendLine("    Start-Sleep -Seconds 2");
+            sb.AppendLine("    if (Test-Path $extractDir) { Remove-Item $extractDir -Recurse -Force }");
+            sb.AppendLine("    Add-Type -AssemblyName System.IO.Compression.FileSystem");
+            sb.AppendLine("    [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $extractDir)");
+            sb.AppendLine("    $srcPlugins = Join-Path $extractDir 'GameData\\KSPCoop\\Plugins'");
+            sb.AppendLine("    if (-not (Test-Path $srcPlugins)) { throw \"Plugins folder not found in archive: $srcPlugins\" }");
+            sb.AppendLine("    if (-not (Test-Path $pluginsDir)) { New-Item -ItemType Directory -Force -Path $pluginsDir | Out-Null }");
+            sb.AppendLine("    $copied = $false");
+            sb.AppendLine("    for ($attempt = 1; $attempt -le 15; $attempt++) {");
+            sb.AppendLine("        try {");
+            sb.AppendLine("            Copy-Item -Path (Join-Path $srcPlugins '*') -Destination $pluginsDir -Recurse -Force");
+            sb.AppendLine("            $copied = $true");
+            sb.AppendLine("            break");
+            sb.AppendLine("        } catch {");
+            sb.AppendLine("            Log \"Copy attempt $attempt failed: $($_.Exception.Message)\"");
+            sb.AppendLine("            Start-Sleep -Seconds 1");
+            sb.AppendLine("        }");
+            sb.AppendLine("    }");
+            sb.AppendLine("    if (-not $copied) { throw 'Failed to copy updated DLLs after 15 attempts.' }");
+            sb.AppendLine("    Log 'Update applied successfully!'");
+            sb.AppendLine("} catch {");
+            sb.AppendLine("    Log \"UPDATE ERROR: $($_.Exception.Message)\"");
+            sb.AppendLine("} finally {");
+            sb.AppendLine("    if (Test-Path $extractDir) { Remove-Item $extractDir -Recurse -Force -ErrorAction SilentlyContinue }");
+            sb.AppendLine("    if (Test-Path $zipPath) { Remove-Item $zipPath -Force -ErrorAction SilentlyContinue }");
             if (restartKsp)
             {
-                sb.AppendLine($"if exist \"{kspExe}\" start \"\" \"{kspExe}\"");
+                sb.AppendLine("    if (Test-Path $kspExe) { Start-Process -FilePath $kspExe -WorkingDirectory (Split-Path $kspExe) }");
             }
-            sb.AppendLine("del \"%~f0\"");
+            sb.AppendLine("    Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue");
+            sb.AppendLine("}");
 
-            File.WriteAllText(batPath, sb.ToString(), new UTF8Encoding(false));
+            // UTF-8 with BOM so Windows PowerShell 5.1 handles Cyrillic/Unicode paths accurately
+            File.WriteAllText(ps1Path, sb.ToString(), new UTF8Encoding(true));
         }
     }
 }
