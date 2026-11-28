@@ -471,7 +471,10 @@ namespace KSPCoop.Client
             {
                 DedupeVesselsByGuid();
             }
-            if (scene != GameScenes.FLIGHT)
+            // Do not clear the co-pilot target during GameScenes.LOADING: a FLIGHT -> FLIGHT
+            // reload would forget the target and then mark the friend's ship as "my vessel",
+            // producing the stale return button and Pilot hijack attempts.
+            if (scene != GameScenes.FLIGHT && scene != GameScenes.LOADING)
             {
                 _coPilotVesselId = string.Empty;
                 // Sanitize protoVessels on non-Flight scenes so stale VesselRefs or NaN orbits never crash FlightDriver
@@ -760,6 +763,7 @@ namespace KSPCoop.Client
             {
                 _lastDedupeTime = Time.unscaledTime;
                 DedupeVesselsByGuid();
+                DedupeProtoVessels();
                 PurgeRemoteDebrisTrajectories();
             }
 
@@ -1509,7 +1513,12 @@ namespace KSPCoop.Client
             }
             bool isFlightOrOrbit = sit == Vessel.Situations.FLYING || sit == Vessel.Situations.SUB_ORBITAL || sit == Vessel.Situations.ORBITING || sit == Vessel.Situations.ESCAPING;
             bool addedRenderer = EnsureOrbitRenderer(v);
-            if (isFlightOrOrbit && v.orbitDriver?.Renderer != null && v.orbitDriver.Renderer.drawMode == OrbitRendererBase.DrawMode.OFF)
+            if (v.vesselType == VesselType.Debris || v.vesselType == VesselType.EVA)
+            {
+                if (v.orbitDriver?.Renderer != null)
+                    v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.OFF;
+            }
+            else if (isFlightOrOrbit && v.orbitDriver?.Renderer != null && v.orbitDriver.Renderer.drawMode == OrbitRendererBase.DrawMode.OFF)
             {
                 v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.REDRAW_AND_RECALCULATE;
             }
@@ -2057,16 +2066,16 @@ namespace KSPCoop.Client
                     // A loaded remote ship outside the physics bubble must not run native
                     // physics: it can fall through terrain or be torn apart while its pose
                     // is driven by interpolation.
-                    v.gravityMultiplier = 0.0;
-                    SetVesselPartsKinematic(v, true);
-
-                    // KSP can disable part renderers after a pack/unpack cycle. Re-check
-                    // once per second so the friend's ship never silently disappears.
+                    // Re-check visibility first: Part.Unpack() can reset rigidbody flags,
+                    // so kinematic state must be applied afterwards.
                     if (!_lastVisibleCheck.TryGetValue(vid, out float visAt) || Time.unscaledTime - visAt > 1.0f)
                     {
                         _lastVisibleCheck[vid] = Time.unscaledTime;
                         EnsureRemoteVesselVisible(v);
                     }
+
+                    v.gravityMultiplier = 0.0;
+                    SetVesselPartsKinematic(v, true);
                 }
                 if (v.vesselType == VesselType.EVA) EnsureRemoteEvaVisible(v, distMeters);
 
@@ -2261,12 +2270,18 @@ namespace KSPCoop.Client
                 if (v.rootPart != null && v.rootPart.gameObject != null && !v.rootPart.gameObject.activeSelf)
                     v.rootPart.gameObject.SetActive(true);
                 EnsureRemoteDiscovered(v);
+                int packedParts = 0;
 
                 for (int i = 0; i < v.parts.Count; i++)
                 {
                     Part p = v.parts[i];
                     if (p == null || p.gameObject == null) continue;
                     if (p.FindModuleImplementing<LaunchClamp>() != null || p.name.Contains("launchClamp")) continue;
+                    if (p.packed)
+                    {
+                        packedParts++;
+                        try { p.Unpack(); } catch { }
+                    }
                     if (!p.gameObject.activeSelf) p.gameObject.SetActive(true);
 
                     Renderer[] renderers = p.GetComponentsInChildren<Renderer>(true);
@@ -2280,7 +2295,7 @@ namespace KSPCoop.Client
                 }
 
                 CoopDiagnostics.Throttled($"vessel_vis_{v.id}", 5f, "Visible", 0, v.id.ToString(),
-                    $"Remote vessel visible: loaded={v.loaded} packed={v.packed} parts={v.parts.Count} root={(v.rootPart != null && v.rootPart.gameObject != null && v.rootPart.gameObject.activeSelf)} activeInHierarchy={v.gameObject.activeInHierarchy}");
+                    $"Remote vessel visible: loaded={v.loaded} packed={v.packed} parts={v.parts.Count} packedParts={packedParts} root={(v.rootPart != null && v.rootPart.gameObject != null && v.rootPart.gameObject.activeSelf)} activeInHierarchy={v.gameObject.activeInHierarchy}");
             }
             catch (Exception ex)
             {
@@ -2795,6 +2810,14 @@ namespace KSPCoop.Client
         private static bool EnsureOrbitRenderer(Vessel v)
         {
             if (v == null || !IsSyncableVesselType(v.vesselType)) return false;
+            // Debris and EVA should never add a map trajectory line. A synced booster
+            // otherwise appears as an unwanted third orbit line.
+            if (v.vesselType == VesselType.Debris || v.vesselType == VesselType.EVA)
+            {
+                if (v.orbitDriver?.Renderer != null)
+                    v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.OFF;
+                return false;
+            }
             // KSP may already have attached a renderer to the OrbitDriver even when the
             // Vessel.orbitRenderer property reads null. Adding another one drew a second
             // trajectory line for the same ship.
@@ -3101,6 +3124,7 @@ namespace KSPCoop.Client
                         else pList.Add(proto);
                     }
                     EnsureRemoteDiscovered(existing);
+                    if (existing.loaded) EnsureRemoteVesselVisible(existing);
                     TuneVesselRanges(existing);
                     EnsureOrbitRenderer(existing);
                     if (HighLogic.LoadedScene == GameScenes.TRACKSTATION && partCountChanged)
@@ -3288,6 +3312,7 @@ namespace KSPCoop.Client
                             FlightGlobals.AddVessel(newV);
                         }
                         EnsureRemoteDiscovered(newV);
+                        if (newV.loaded) EnsureRemoteVesselVisible(newV);
 
                         EnsureOrbitRenderer(newV);
 
@@ -3536,14 +3561,16 @@ namespace KSPCoop.Client
             string vid = v.id.ToString();
             if (!force && IsActingAsCoPilotOn(vid)) return;
 
-            // Vessel.Initialize fires onVesselCreate before the EVA has a name/root part.
+            // Vessel.Initialize fires onVesselCreate before the craft has a name/root part.
             // Sending that half-built proto produced "Input is null for field 'name'" and
-            // an invalid orbit on the other client, so the kerbal never appeared.
-            if (v.vesselType == VesselType.EVA
-                && (string.IsNullOrEmpty(v.vesselName) || v.rootPart == null || v.parts == null || v.parts.Count == 0))
+            // empty-name ghost ProtoVessels with phantom map trajectories.
+            if (string.IsNullOrEmpty(v.vesselName) || v.rootPart == null || v.parts == null || v.parts.Count == 0)
             {
-                _forceProtoSyncVids.Add(vid);
-                _pendingProtoSendAt[vid] = Time.unscaledTime + 0.5f;
+                if (v.vesselType == VesselType.EVA || v.vesselType == VesselType.Debris)
+                {
+                    _forceProtoSyncVids.Add(vid);
+                    _pendingProtoSendAt[vid] = Time.unscaledTime + 0.5f;
+                }
                 return;
             }
 
@@ -4141,6 +4168,42 @@ namespace KSPCoop.Client
                     CoopDiagnostics.Info("Debris", 0, dvid, "Removed remote debris trajectory.");
                 }
                 catch { }
+            }
+        }
+
+        // Empty-name or duplicate ProtoVessels draw phantom map trajectories even when no
+        // Vessel instance exists. Clean them up periodically, but never touch the active one.
+        private static void DedupeProtoVessels()
+        {
+            var pList = HighLogic.CurrentGame?.flightState?.protoVessels;
+            if (pList == null) return;
+            Guid activeId = FlightGlobals.ActiveVessel != null ? FlightGlobals.ActiveVessel.id : Guid.Empty;
+            var seen = new HashSet<Guid>();
+            for (int i = pList.Count - 1; i >= 0; i--)
+            {
+                ProtoVessel pv = pList[i];
+                if (pv == null)
+                {
+                    pList.RemoveAt(i);
+                    continue;
+                }
+                if (pv.vesselID == activeId) continue;
+                if (!seen.Add(pv.vesselID))
+                {
+                    pList.RemoveAt(i);
+                    CoopDiagnostics.Info("ProtoDedupe", 0, pv.vesselID.ToString(), "Removed duplicate ProtoVessel.");
+                    continue;
+                }
+                if (string.IsNullOrEmpty(pv.vesselName))
+                {
+                    bool hasVessel = FlightGlobals.Vessels != null
+                        && FlightGlobals.Vessels.Exists(v => v != null && v.id == pv.vesselID);
+                    if (!hasVessel)
+                    {
+                        pList.RemoveAt(i);
+                        CoopDiagnostics.Info("ProtoDedupe", 0, pv.vesselID.ToString(), "Removed empty-name ProtoVessel.");
+                    }
+                }
             }
         }
 

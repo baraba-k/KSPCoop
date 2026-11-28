@@ -1465,9 +1465,13 @@ namespace KSPCoop.Client
                 p.PlayerId != Net.LocalPlayerId
                 && string.Equals(p.SceneName, "FLIGHT", StringComparison.OrdinalIgnoreCase)
                 && p.ActiveVesselId == vesselId);
+            bool remoteOwned = VesselSync != null && VesselSync.IsRemoteOwned(vesselId);
             bool hasFreshPose = VesselSync != null && VesselSync.HasFreshInterpolationTarget(vesselId, 2.0f);
 
-            if (hasLivePilot)
+            // If the server says another player owns the ship, always join as Co-Pilot.
+            // A stale player list used to send an authority request and produced the
+            // "Blocked Pilot hijack attempt" loop during switching.
+            if (hasLivePilot || remoteOwned)
             {
                 _intendedBoardVesselId = vesselId;
                 _intendedBoardRole = role;
