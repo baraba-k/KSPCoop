@@ -1082,12 +1082,16 @@ namespace KSPCoop.Shared
                 {
                     return;
                 }
-                if (_vesselStates.TryGetValue(state.VesselId, out var prevState)
-                    && prevState.OwnerPlayerId == session.PlayerId
-                    && ((state.SequenceNumber > 0 && prevState.SequenceNumber > 0 && state.SequenceNumber <= prevState.SequenceNumber)
-                        || state.UniversalTime < prevState.UniversalTime - 0.05))
+                if (_vesselStates.TryGetValue(state.VesselId, out var prevState) && prevState.OwnerPlayerId == session.PlayerId)
                 {
-                    return;
+                    bool staleBySeq = state.SequenceNumber > 0 && prevState.SequenceNumber > 0
+                        && state.SequenceNumber <= prevState.SequenceNumber;
+                    bool staleByUt = !(state.SequenceNumber > 0 && prevState.SequenceNumber > 0)
+                        && state.UniversalTime < prevState.UniversalTime - 0.05;
+                    if (staleBySeq || staleByUt)
+                    {
+                        return;
+                    }
                 }
                 _vesselStates[state.VesselId] = state;
             }
