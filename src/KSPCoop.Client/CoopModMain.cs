@@ -564,6 +564,7 @@ namespace KSPCoop.Client
             Net?.DrainMainThreadQueue();
             TimeSync?.Update();
             VesselSync?.Update();
+            CareerSync?.Update();
 
             // Delayed quickload reload in Flight so incoming ProtoVessels finish applying first
             if (_pendingQuickloadFocusAt > 0f && Time.unscaledTime >= _pendingQuickloadFocusAt)

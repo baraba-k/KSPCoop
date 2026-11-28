@@ -25,6 +25,9 @@ namespace KSPCoop.Client
         private readonly Dictionary<string, string> _lastTrackedContractStates = new Dictionary<string, string>();
         private string _lastTrackedKerbalHash = string.Empty;
         private readonly HashSet<string> _completedMilestones = new HashSet<string>();
+        private bool _editorCrewSanitizePending;
+        private float _editorCrewSanitizeAt;
+        private bool _editorCrewSanitizing;
 
         public long CurrentRevision => _currentRevision;
 
@@ -94,26 +97,48 @@ namespace KSPCoop.Client
             RefreshTrackedBaselines();
             if (HighLogic.LoadedSceneIsEditor)
             {
-                StripUnavailableCrewFromEditorDialog();
+                RequestEditorCrewSanitize();
             }
         }
 
         private void OnEditorRefreshCrew()
         {
-            if (HighLogic.LoadedSceneIsEditor)
-                StripUnavailableCrewFromEditorDialog();
+            RequestEditorCrewSanitize();
         }
 
         private void OnEditorScreenChange(EditorScreen screen)
         {
             if (screen == EditorScreen.Crew)
-                StripUnavailableCrewFromEditorDialog();
+                RequestEditorCrewSanitize();
         }
 
         private void OnEditorCrewModified(VesselCrewManifest manifest)
         {
-            if (HighLogic.LoadedSceneIsEditor)
-                StripUnavailableCrewFromEditorDialog();
+            RequestEditorCrewSanitize();
+        }
+
+        // CrewAssignmentDialog.RefreshCrewLists fires onCrewDialogChange and mutates the
+        // editor manifest. Calling it directly from onEditorShipCrewModified / screen-change
+        // callbacks re-enters KSP's editor UI and was crashing the game on the Crew tab.
+        // All sanitation is therefore deferred to the next frame and guarded.
+        private void RequestEditorCrewSanitize()
+        {
+            if (!HighLogic.LoadedSceneIsEditor) return;
+            _editorCrewSanitizePending = true;
+            _editorCrewSanitizeAt = Time.unscaledTime + 0.05f;
+        }
+
+        public void Update()
+        {
+            if (!_editorCrewSanitizePending) return;
+            if (HighLogic.LoadedSceneIsEditor == false)
+            {
+                _editorCrewSanitizePending = false;
+                return;
+            }
+            if (Time.unscaledTime < _editorCrewSanitizeAt) return;
+            _editorCrewSanitizePending = false;
+            StripUnavailableCrewFromEditorDialog();
         }
 
         public void ResetSessionState()
@@ -810,7 +835,7 @@ namespace KSPCoop.Client
 
             if (HighLogic.LoadedSceneIsEditor)
             {
-                StripUnavailableCrewFromEditorDialog();
+                RequestEditorCrewSanitize();
             }
         }
 
@@ -841,37 +866,49 @@ namespace KSPCoop.Client
 
         private void StripUnavailableCrewFromEditorDialog()
         {
+            if (_editorCrewSanitizing || !HighLogic.LoadedSceneIsEditor) return;
             if (KSP.UI.CrewAssignmentDialog.Instance == null) return;
+            _editorCrewSanitizing = true;
             try
             {
                 var dialog = KSP.UI.CrewAssignmentDialog.Instance;
                 var manifest = dialog.GetManifest();
                 if (manifest == null) return;
 
+                // Only remove crew that is already flying on a vessel. Do NOT remove crew
+                // merely because KSP marked them Assigned while the player is selecting them:
+                // that made it impossible to pick a pilot and could crash the editor.
                 var flightAssigned = CollectAssignedFlightCrewNames();
                 bool changed = false;
                 var crewList = manifest.GetAllCrew(false);
                 for (int i = 0; i < crewList.Count; i++)
                 {
                     var seated = crewList[i];
-                    if (seated == null) continue;
-                    if (seated.rosterStatus != ProtoCrewMember.RosterStatus.Available || flightAssigned.Contains(seated.name))
+                    if (seated == null || string.IsNullOrEmpty(seated.name)) continue;
+                    if (!flightAssigned.Contains(seated.name)) continue;
+                    var pcmPart = manifest.GetPartForCrew(seated);
+                    if (pcmPart != null)
                     {
-                        var pcmPart = manifest.GetPartForCrew(seated);
-                        if (pcmPart != null)
-                        {
-                            pcmPart.RemoveCrew(seated.name);
-                            changed = true;
-                        }
+                        pcmPart.RemoveCrew(seated.name);
+                        changed = true;
                     }
                 }
                 if (changed)
                 {
                     ScreenMessages.PostScreenMessage("[Co-op] Выбранный кербонавт уже в полёте с другим игроком.", 4f, ScreenMessageStyle.UPPER_CENTER);
-                    dialog.RefreshCrewLists(manifest, true, false);
+                    // Rebuild the dialog lists directly. Refresh() is protected in KSP, and
+                    // updateUI=false used to leave the UI showing the removed kerbal.
+                    dialog.RefreshCrewLists(manifest, true, true);
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[KSPCoop] Editor crew sanitation failed: {ex.Message}");
+            }
+            finally
+            {
+                _editorCrewSanitizing = false;
+            }
         }
 
         public void SendChecksumVerification()
