@@ -961,6 +961,508 @@ namespace KSPCoop.Client
             Add(l, "MSG_MILESTONE", "[Co-op] Marco: {0}");
             Add(l, "MSG_CHECKSUM_SENT", "[Co-op] Verificação de checksum enviada...");
             Add(l, "MSG_CAREER_SENT", "[Co-op] Captura de carreira local enviada.");
+
+            InitExtraTranslations();
+        }
+
+        private static void InitExtraTranslations()
+        {
+            void Set(string key, string en, string ru, string es, string de, string fr, string it, string ja, string zh, string pt)
+            {
+                Add("en-us", key, en);
+                Add("ru", key, ru);
+                Add("es-es", key, es);
+                Add("de-de", key, de);
+                Add("fr-fr", key, fr);
+                Add("it-it", key, it);
+                Add("ja", key, ja);
+                Add("zh-cn", key, zh);
+                Add("pt-br", key, pt);
+            }
+
+            Set("WINDOW_TITLE",
+                "KSP Co-op Career Multiplayer",
+                "KSP Co-op Мультиплеер карьеры",
+                "KSP Co-op Multijugador de Carrera",
+                "KSP Co-op Karriere-Mehrspieler",
+                "KSP Co-op Multijoueur Carrière",
+                "KSP Co-op Multigiocatore Carriera",
+                "KSP Co-op キャリアマルチプレイ",
+                "KSP Co-op 生涯多人联机",
+                "KSP Co-op Multijogador de Carreira");
+
+            Set("BTN_QUICKSAVE",
+                "Quicksave (F5)",
+                "Быстрое сохранение (F5)",
+                "Guardado rápido (F5)",
+                "Schnellspeichern (F5)",
+                "Sauvegarde rapide (F5)",
+                "Salvataggio rapido (F5)",
+                "クイックセーブ (F5)",
+                "快速保存 (F5)",
+                "Salvamento rápido (F5)");
+
+            Set("BTN_QUICKLOAD",
+                "Quickload (F9)",
+                "Быстрая загрузка (F9)",
+                "Carga rápida (F9)",
+                "Schnellladen (F9)",
+                "Chargement rapide (F9)",
+                "Caricamento rapido (F9)",
+                "クイックロード (F9)",
+                "快速加载 (F9)",
+                "Carregamento rápido (F9)");
+
+            Set("MSG_COMPAT_KSP_VER",
+                "KSP {0}.{1}.{2} (expected 1.12.5)",
+                "KSP {0}.{1}.{2} (ожидалась 1.12.5)",
+                "KSP {0}.{1}.{2} (se esperaba 1.12.5)",
+                "KSP {0}.{1}.{2} (erwartet 1.12.5)",
+                "KSP {0}.{1}.{2} (attendu 1.12.5)",
+                "KSP {0}.{1}.{2} (atteso 1.12.5)",
+                "KSP {0}.{1}.{2} (推奨 1.12.5)",
+                "KSP {0}.{1}.{2} (预期 1.12.5)",
+                "KSP {0}.{1}.{2} (esperado 1.12.5)");
+
+            Set("MSG_COMPAT_MOD",
+                "conflicting mod {0}",
+                "конфликтный мод {0}",
+                "mod conflictivo {0}",
+                "Konflikt-Mod {0}",
+                "mod conflictuel {0}",
+                "mod in conflitto {0}",
+                "競合するMod {0}",
+                "冲突的Mod {0}",
+                "mod conflitante {0}");
+
+            Set("MSG_PAD_OCCUPIED",
+                "[Co-op] LAUNCH BLOCKED: Pad ({0}) is occupied by '{1}'!",
+                "[Co-op] СТАРТ ЗАБЛОКИРОВАН: Площадка ({0}) занята кораблём '{1}'!",
+                "[Co-op] LANZAMIENTO BLOQUEADO: Plataforma ({0}) ocupada por '{1}'!",
+                "[Co-op] START BLOCKIERT: Startplatz ({0}) belegt durch '{1}'!",
+                "[Co-op] LANCEMENT BLOQUÉ : Pas de tir ({0}) occupé par '{1}' !",
+                "[Co-op] LANCIO BLOCCATO: Piattaforma ({0}) occupata da '{1}'!",
+                "[Co-op] 発射がブロックされました: 発射場 ({0}) は '{1}' が使用中です！",
+                "[Co-op] 发射已阻止: 发射台 ({0}) 已被 '{1}' 占用！",
+                "[Co-op] LANÇAMENTO BLOQUEADO: Plataforma ({0}) ocupada por '{1}'!");
+
+            Set("STATUS_DISCONNECTED_REASON",
+                "Disconnected: {0}",
+                "Отключено: {0}",
+                "Desconectado: {0}",
+                "Getrennt: {0}",
+                "Déconnecté : {0}",
+                "Disconnesso: {0}",
+                "切断: {0}",
+                "已断开: {0}",
+                "Desconectado: {0}");
+
+            Set("STATUS_ERROR_GAME_JOIN",
+                "Game join error: {0}",
+                "Ошибка входа в игру: {0}",
+                "Error al entrar al juego: {0}",
+                "Fehler beim Spielbeitritt: {0}",
+                "Erreur d'entrée en jeu : {0}",
+                "Errore di accesso al gioco: {0}",
+                "ゲーム参加エラー: {0}",
+                "进入游戏错误: {0}",
+                "Erro ao entrar no jogo: {0}");
+
+            Set("STATUS_SERVER_BOUND",
+                "Server running on port {0}",
+                "Сервер запущен на порту {0}",
+                "Servidor en ejecución en puerto {0}",
+                "Server läuft auf Port {0}",
+                "Serveur lancé sur le port {0}",
+                "Server avviato sulla porta {0}",
+                "サーバー起動中 (ポート {0})",
+                "服务器已在端口 {0} 启动",
+                "Servidor rodando na porta {0}");
+
+            Set("STATUS_SERVER_START_FAIL",
+                "Server start error: {0}",
+                "Ошибка запуска сервера: {0}",
+                "Error al iniciar servidor: {0}",
+                "Server-Startfehler: {0}",
+                "Erreur de démarrage du serveur : {0}",
+                "Errore avvio server: {0}",
+                "サーバー起動エラー: {0}",
+                "服务器启动错误: {0}",
+                "Erro ao iniciar servidor: {0}");
+
+            Set("STATUS_AUTH_REJECT",
+                "Join rejected: {0}",
+                "Отказ входа: {0}",
+                "Acceso denegado: {0}",
+                "Beitritt abgelehnt: {0}",
+                "Connexion refusée : {0}",
+                "Accesso rifiutato: {0}",
+                "参加拒否: {0}",
+                "拒绝加入: {0}",
+                "Entrada recusada: {0}");
+
+            Set("STATUS_HOSTING",
+                "Host: {0} (ID {1}) | Port {2}",
+                "Хост: {0} (ID {1}) | Порт {2}",
+                "Host: {0} (ID {1}) | Puerto {2}",
+                "Host: {0} (ID {1}) | Port {2}",
+                "Hôte : {0} (ID {1}) | Port {2}",
+                "Host: {0} (ID {1}) | Porta {2}",
+                "ホスト: {0} (ID {1}) | ポート {2}",
+                "主机: {0} (ID {1}) | 端口 {2}",
+                "Host: {0} (ID {1}) | Porta {2}");
+
+            Set("STATUS_CONNECTED_CLIENT",
+                "Connected: {0} (ID {1})",
+                "Подключено: {0} (ID {1})",
+                "Conectado: {0} (ID {1})",
+                "Verbunden: {0} (ID {1})",
+                "Connecté : {0} (ID {1})",
+                "Connesso: {0} (ID {1})",
+                "接続済み: {0} (ID {1})",
+                "已连接: {0} (ID {1})",
+                "Conectado: {0} (ID {1})");
+
+            Set("STATUS_SERVER_STOPPED_REASON",
+                "Server stopped: {0}",
+                "Сервер остановлен: {0}",
+                "Servidor detenido: {0}",
+                "Server gestoppt: {0}",
+                "Serveur arrêté : {0}",
+                "Server fermato: {0}",
+                "サーバー停止: {0}",
+                "服务器已停止: {0}",
+                "Servidor parado: {0}");
+
+            Set("STATUS_INVALID_PORT",
+                "Invalid port (1-65535)",
+                "Некорректный порт (1-65535)",
+                "Puerto inválido (1-65535)",
+                "Ungültiger Port (1-65535)",
+                "Port invalide (1-65535)",
+                "Porta non valida (1-65535)",
+                "無効なポート (1-65535)",
+                "无效端口 (1-65535)",
+                "Porta inválida (1-65535)");
+
+            Set("MSG_CONNECTED_ID",
+                "[Co-op] Connected to server! (ID: {0})",
+                "[Co-op] Подключено к серверу! (ID: {0})",
+                "[Co-op] ¡Conectado al servidor! (ID: {0})",
+                "[Co-op] Mit Server verbunden! (ID: {0})",
+                "[Co-op] Connecté au serveur ! (ID : {0})",
+                "[Co-op] Connesso al server! (ID: {0})",
+                "[Co-op] サーバーに接続しました！ (ID: {0})",
+                "[Co-op] 已连接到服务器！ (ID: {0})",
+                "[Co-op] Conectado ao servidor! (ID: {0})");
+
+            Set("MSG_DLC_MISMATCH",
+                "[Co-op] Warning: DLC mismatch ({0}). Vessels with missing DLC parts will be hidden.",
+                "[Co-op] Внимание: несовпадение DLC ({0}). Корабли с деталями отсутствующих DLC будут скрыты.",
+                "[Co-op] Aviso: discrepancia de DLC ({0}). Se ocultarán las naves con piezas faltantes.",
+                "[Co-op] Warnung: DLC-Abweichung ({0}). Schiffe mit fehlenden DLC-Teilen werden ausgeblendet.",
+                "[Co-op] Attention : différence de DLC ({0}). Les vaisseaux avec des pièces manquantes seront masqués.",
+                "[Co-op] Attenzione: mismatch DLC ({0}). I veicoli con parti mancanti saranno nascosti.",
+                "[Co-op] 警告: DLCの不一致 ({0})。不足しているDLCパーツを含む宇宙船は非表示になります。",
+                "[Co-op] 警告: DLC不匹配 ({0})。缺少DLC部件的载具将被隐藏。",
+                "[Co-op] Aviso: incompatibilidade de DLC ({0}). Naves com peças ausentes serão ocultadas.");
+
+            Set("MSG_COMPAT_WARN",
+                "[Co-op] Compatibility: {0}",
+                "[Co-op] Совместимость: {0}",
+                "[Co-op] Compatibilidad: {0}",
+                "[Co-op] Kompatibilität: {0}",
+                "[Co-op] Compatibilité : {0}",
+                "[Co-op] Compatibilità: {0}",
+                "[Co-op] 互換性: {0}",
+                "[Co-op] 兼容性: {0}",
+                "[Co-op] Compatibilidade: {0}");
+
+            Set("MSG_QUICKSAVE_DONE",
+                "[Co-op] Quicksave '{0}' (UT={1:F0})",
+                "[Co-op] Быстрое сохранение '{0}' (UT={1:F0})",
+                "[Co-op] Guardado rápido '{0}' (UT={1:F0})",
+                "[Co-op] Schnellspeicherung '{0}' (UT={1:F0})",
+                "[Co-op] Sauvegarde rapide '{0}' (UT={1:F0})",
+                "[Co-op] Salvataggio rapido '{0}' (UT={1:F0})",
+                "[Co-op] クイックセーブ '{0}' (UT={1:F0})",
+                "[Co-op] 快速保存 '{0}' (UT={1:F0})",
+                "[Co-op] Salvamento rápido '{0}' (UT={1:F0})");
+
+            Set("MSG_QUICKLOAD_DONE",
+                "[Co-op] Quickload '{0}' -> UT={1:F0}",
+                "[Co-op] Быстрая загрузка '{0}' -> UT={1:F0}",
+                "[Co-op] Carga rápida '{0}' -> UT={1:F0}",
+                "[Co-op] Schnellladen '{0}' -> UT={1:F0}",
+                "[Co-op] Chargement rapide '{0}' -> UT={1:F0}",
+                "[Co-op] Caricamento rapido '{0}' -> UT={1:F0}",
+                "[Co-op] クイックロード '{0}' -> UT={1:F0}",
+                "[Co-op] 快速加载 '{0}' -> UT={1:F0}",
+                "[Co-op] Carregamento rápido '{0}' -> UT={1:F0}");
+
+            Set("MSG_SERVER_STOPPED_RETURN",
+                "[Co-op] {0} Returning to main menu...",
+                "[Co-op] {0} Возврат в главное меню...",
+                "[Co-op] {0} Volviendo al menú principal...",
+                "[Co-op] {0} Rückkehr zum Hauptmenü...",
+                "[Co-op] {0} Retour au menu principal...",
+                "[Co-op] {0} Ritorno al menu principale...",
+                "[Co-op] {0} メインメニューに戻ります...",
+                "[Co-op] {0} 正在返回主菜单...",
+                "[Co-op] {0} Retornando ao menu principal...");
+
+            Set("MSG_PLAYER_JOINED",
+                "[Co-op] Player {0} joined the server!",
+                "[Co-op] Игрок {0} зашёл на сервер!",
+                "[Co-op] ¡El jugador {0} se unió al servidor!",
+                "[Co-op] Spieler {0} ist dem Server beigetreten!",
+                "[Co-op] Le joueur {0} a rejoint le serveur !",
+                "[Co-op] Il giocatore {0} si è unito al server!",
+                "[Co-op] プレイヤー {0} がサーバーに参加しました！",
+                "[Co-op] 玩家 {0} 加入了服务器！",
+                "[Co-op] O jogador {0} entrou no servidor!");
+
+            Set("MSG_PLAYER_LEFT",
+                "[Co-op] Player {0} left the server.",
+                "[Co-op] Игрок {0} вышел с сервера.",
+                "[Co-op] El jugador {0} salió del servidor.",
+                "[Co-op] Spieler {0} hat den Server verlassen.",
+                "[Co-op] Le joueur {0} a quitté le serveur.",
+                "[Co-op] Il giocatore {0} ha lasciato il server.",
+                "[Co-op] プレイヤー {0} がサーバーから退出しました。",
+                "[Co-op] 玩家 {0} 离开了服务器。",
+                "[Co-op] O jogador {0} saiu do servidor.");
+
+            Set("MSG_ROLE_ASSIGNED",
+                "[Co-op] Your role on vessel: {0}",
+                "[Co-op] Ваша роль на корабле: {0}",
+                "[Co-op] Tu rol en la nave: {0}",
+                "[Co-op] Deine Rolle auf dem Schiff: {0}",
+                "[Co-op] Votre rôle sur le vaisseau : {0}",
+                "[Co-op] Il tuo ruolo sul veicolo: {0}",
+                "[Co-op] 宇宙船での役割: {0}",
+                "[Co-op] 你在载具上的角色: {0}",
+                "[Co-op] Sua função na nave: {0}");
+
+            Set("MSG_ACTION_BLOCKED",
+                "[Co-op] Action {0} is not available for role {1}",
+                "[Co-op] Действие {0} недоступно для роли {1}",
+                "[Co-op] Acción {0} no disponible para el rol {1}",
+                "[Co-op] Aktion {0} ist für Rolle {1} nicht verfügbar",
+                "[Co-op] Action {0} indisponible pour le rôle {1}",
+                "[Co-op] Azione {0} non disponibile per il ruolo {1}",
+                "[Co-op] 操作 {0} は役割 {1} では使用できません",
+                "[Co-op] 操作 {0} 对角色 {1} 不可用",
+                "[Co-op] Ação {0} não disponível para a função {1}");
+
+            Set("MSG_STAGE_ACTIVATED",
+                "[Co-op] Stage activated!",
+                "[Co-op] Активирована ступень!",
+                "[Co-op] ¡Etapa activada!",
+                "[Co-op] Stufe aktiviert!",
+                "[Co-op] Étage activé !",
+                "[Co-op] Stadio attivato!",
+                "[Co-op] ステージが作動しました！",
+                "[Co-op] 分级已激活！",
+                "[Co-op] Estágio ativado!");
+
+            Set("MSG_PART_MISSING",
+                "[Co-op] Vessel '{0}' skipped: missing part '{1}' (missing mod/DLC).",
+                "[Co-op] Корабль '{0}' пропущен: отсутствует деталь '{1}' (нет мода/DLC).",
+                "[Co-op] Nave '{0}' omitida: falta la pieza '{1}' (falta mod/DLC).",
+                "[Co-op] Schiff '{0}' übersprungen: Teil '{1}' fehlt (Mod/DLC fehlt).",
+                "[Co-op] Vaisseau '{0}' ignoré : pièce '{1}' manquante (mod/DLC manquant).",
+                "[Co-op] Veicolo '{0}' saltato: parte '{1}' mancante (mod/DLC mancante).",
+                "[Co-op] 宇宙船 '{0}' をスキップ: パーツ '{1}' が不足しています (Mod/DLC不足)。",
+                "[Co-op] 已跳过载具 '{0}': 缺少部件 '{1}' (缺少Mod/DLC)。",
+                "[Co-op] Nave '{0}' ignorada: peça '{1}' ausente (falta mod/DLC).");
+
+            Set("MSG_VESSELS_DOCKED",
+                "[Co-op] Vessels docked: {0}",
+                "[Co-op] Корабли состыкованы: {0}",
+                "[Co-op] Naves acopladas: {0}",
+                "[Co-op] Schiffe gekoppelt: {0}",
+                "[Co-op] Vaisseaux amarrés : {0}",
+                "[Co-op] Veicoli agganciati: {0}",
+                "[Co-op] 宇宙船がドッキングしました: {0}",
+                "[Co-op] 载具已对接: {0}",
+                "[Co-op] Naves acopladas: {0}");
+
+            Set("UPDATER_CHECKING",
+                "Checking for updates...",
+                "Проверка обновлений...",
+                "Buscando actualizaciones...",
+                "Suche nach Updates...",
+                "Vérification des mises à jour...",
+                "Controllo aggiornamenti...",
+                "アップデートを確認中...",
+                "正在检查更新...",
+                "Verificando atualizações...");
+
+            Set("UPDATER_AVAILABLE",
+                "New version available: {0} (current v{1})",
+                "Доступна новая версия: {0} (текущая v{1})",
+                "Nueva versión disponible: {0} (actual v{1})",
+                "Neue Version verfügbar: {0} (aktuell v{1})",
+                "Nouvelle version disponible : {0} (actuelle v{1})",
+                "Nuova versione disponibile: {0} (attuale v{1})",
+                "新しいバージョンが利用可能: {0} (現在 v{1})",
+                "发现新版本: {0} (当前 v{1})",
+                "Nova versão disponível: {0} (atual v{1})");
+
+            Set("UPDATER_LATEST",
+                "You have the latest version (v{0}).",
+                "У вас актуальная версия (v{0}).",
+                "Tienes la última versión (v{0}).",
+                "Du hast die neueste Version (v{0}).",
+                "Vous avez la dernière version (v{0}).",
+                "Hai l'ultima versione (v{0}).",
+                "最新バージョンです (v{0})。",
+                "你已是最新版本 (v{0})。",
+                "Você já tem a versão mais recente (v{0}).");
+
+            Set("UPDATER_NOT_FOUND",
+                "Could not find release KSPCoop_Release.zip.",
+                "Не удалось найти релиз KSPCoop_Release.zip.",
+                "No se encontró KSPCoop_Release.zip.",
+                "Release KSPCoop_Release.zip nicht gefunden.",
+                "Archive KSPCoop_Release.zip introuvable.",
+                "Archivio KSPCoop_Release.zip non trovato.",
+                "リリース KSPCoop_Release.zip が見つかりませんでした。",
+                "未找到发布文件 KSPCoop_Release.zip。",
+                "Não foi possível encontrar KSPCoop_Release.zip.");
+
+            Set("UPDATER_NO_RELEASES",
+                "GitHub releases are not published yet.",
+                "Релизы на GitHub ещё не опубликованы.",
+                "Aún no hay lanzamientos publicados en GitHub.",
+                "Noch keine GitHub-Releases veröffentlicht.",
+                "Aucune version publiée sur GitHub pour l'instant.",
+                "Nessuna release pubblicata su GitHub.",
+                "GitHubにまだリリースが公開されていません。",
+                "GitHub 尚未发布任何版本。",
+                "Nenhum lançamento publicado no GitHub ainda.");
+
+            Set("UPDATER_CHECK_ERROR",
+                "Check error: {0}",
+                "Ошибка проверки: {0}",
+                "Error de verificación: {0}",
+                "Prüffehler: {0}",
+                "Erreur de vérification : {0}",
+                "Errore controllo: {0}",
+                "確認エラー: {0}",
+                "检查出错: {0}",
+                "Erro ao verificar: {0}");
+
+            Set("UPDATER_NO_URL",
+                "No download link available.",
+                "Нет ссылки для скачивания.",
+                "No hay enlace de descarga.",
+                "Kein Download-Link vorhanden.",
+                "Aucun lien de téléchargement.",
+                "Nessun link di download.",
+                "ダウンロードリンクがありません。",
+                "没有可用的下载链接。",
+                "Nenhum link de download disponível.");
+
+            Set("UPDATER_DOWNLOADING",
+                "Downloading update...",
+                "Скачивание обновления...",
+                "Descargando actualización...",
+                "Lade Update herunter...",
+                "Téléchargement de la mise à jour...",
+                "Download aggiornamento...",
+                "アップデートをダウンロード中...",
+                "正在下载更新...",
+                "Baixando atualização...");
+
+            Set("UPDATER_PROGRESS",
+                "Downloading: {0}%",
+                "Скачивание: {0}%",
+                "Descargando: {0}%",
+                "Herunterladen: {0}%",
+                "Téléchargement : {0}%",
+                "Download: {0}%",
+                "ダウンロード中: {0}%",
+                "正在下载: {0}%",
+                "Baixando: {0}%");
+
+            Set("UPDATER_CORRUPT",
+                "Downloaded archive is corrupted or empty.",
+                "Скачанный архив повреждён или пуст.",
+                "El archivo descargado está dañado o vacío.",
+                "Heruntergeladenes Archiv ist beschädigt oder leer.",
+                "L'archive téléchargée est corrompue ou vide.",
+                "L'archivio scaricato è danneggiato o vuoto.",
+                "ダウンロードしたアーカイブが破損しているか空です。",
+                "下载的压缩包已损坏或为空。",
+                "O arquivo baixado está corrompido ou vazio.");
+
+            Set("UPDATER_APPLYING",
+                "Applying update, KSP is closing...",
+                "Применение обновления, KSP закрывается...",
+                "Aplicando actualización, cerrando KSP...",
+                "Update wird angewendet, KSP schließt...",
+                "Application de la mise à jour, fermeture de KSP...",
+                "Applicazione aggiornamento, chiusura di KSP...",
+                "アップデートを適用中、KSPを終了しています...",
+                "正在应用更新，KSP即将关闭...",
+                "Aplicando atualização, fechando o KSP...");
+
+            Set("UPDATER_DOWNLOAD_ERROR",
+                "Download error: {0}",
+                "Ошибка загрузки: {0}",
+                "Error de descarga: {0}",
+                "Download-Fehler: {0}",
+                "Erreur de téléchargement : {0}",
+                "Errore di download: {0}",
+                "ダウンロードエラー: {0}",
+                "下载错误: {0}",
+                "Erro ao baixar: {0}");
+
+            Set("NET_ERR_TIMEOUT",
+                "Connection timed out (4.5 s). Check IP, port, firewall, VPN, or port forwarding.",
+                "Тайм-аут подключения (4.5 с). Проверьте IP, порт, брандмауэр, Radmin VPN или проброс портов (NAT).",
+                "Tiempo de espera agotado (4.5 s). Revisa IP, puerto, firewall o VPN.",
+                "Zeitüberschreitung (4.5 s). Prüfe IP, Port, Firewall oder VPN.",
+                "Délai expiré (4.5 s). Vérifiez l'IP, le port, le pare-feu ou le VPN.",
+                "Timeout connessione (4.5 s). Controlla IP, porta, firewall o VPN.",
+                "接続タイムアウト (4.5秒)。IP、ポート、ファイアウォール、VPNを確認してください。",
+                "连接超时 (4.5秒)。请检查IP、端口、防火墙或VPN。",
+                "Tempo esgotado (4.5 s). Verifique IP, porta, firewall ou VPN.");
+
+            Set("NET_ERR_REFUSED",
+                "Server refused connection. Verify the host started the server and the port is correct.",
+                "Сервер отклонил подключение. Убедитесь, что хост запустил сервер и указан верный порт.",
+                "El servidor rechazó la conexión. Verifica que el host esté activo y el puerto sea correcto.",
+                "Server hat Verbindung abgelehnt. Prüfe ob der Host läuft und der Port stimmt.",
+                "Le serveur a refusé la connexion. Vérifiez que l'hôte est lancé et que le port est correct.",
+                "Il server ha rifiutato la connessione. Verifica che l'host sia avviato e la porta sia corretta.",
+                "サーバーに接続を拒否されました。ホストが起動しているか、ポートが正しいか確認してください。",
+                "服务器拒绝连接。请确认主机已启动服务器且端口正确。",
+                "O servidor recusou a conexão. Verifique se o host iniciou o servidor e se a porta está correta.");
+
+            Set("NET_ERR_NOT_FOUND",
+                "Server address not found. Verify the IP or domain name.",
+                "Адрес сервера не найден. Проверьте правильность IP или домена.",
+                "Dirección del servidor no encontrada. Verifica la IP o dominio.",
+                "Server-Adresse nicht gefunden. Prüfe IP oder Domain.",
+                "Adresse du serveur introuvable. Vérifiez l'IP ou le domaine.",
+                "Indirizzo server non trovato. Verifica l'IP o il dominio.",
+                "サーバーアドレスが見つかりません。IPまたはドメインを確認してください。",
+                "找不到服务器地址。请检查IP或域名。",
+                "Endereço do servidor não encontrado. Verifique o IP ou domínio.");
+
+            Set("NET_ERR_GENERIC",
+                "Network error ({0}): {1}",
+                "Ошибка сети ({0}): {1}",
+                "Error de red ({0}): {1}",
+                "Netzwerkfehler ({0}): {1}",
+                "Erreur réseau ({0}) : {1}",
+                "Errore di rete ({0}): {1}",
+                "ネットワークエラー ({0}): {1}",
+                "网络错误 ({0}): {1}",
+                "Erro de rede ({0}): {1}");
         }
     }
 }

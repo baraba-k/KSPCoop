@@ -541,7 +541,7 @@ namespace KSPCoop.Client
                     case CareerDeltaType.Milestone:
                         if (!string.IsNullOrEmpty(delta.StringKey) && _completedMilestones.Add(delta.StringKey))
                         {
-                            ScreenMessages.PostScreenMessage($"[Co-op] Достижение: {delta.StringKey}", 3.5f, ScreenMessageStyle.UPPER_CENTER);
+                            ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_MILESTONE", delta.StringKey), 3.5f, ScreenMessageStyle.UPPER_CENTER);
                         }
                         break;
                 }

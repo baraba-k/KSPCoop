@@ -1155,7 +1155,7 @@ namespace KSPCoop.Client
                 if (!HasAllPartsLoaded(vesselNode, out string missingPart))
                 {
                     Debug.LogWarning($"[KSPCoop] Skipping vessel '{protoPkt.VesselName}': missing part '{missingPart}' (missing mod/DLC).");
-                    ScreenMessages.PostScreenMessage($"[Co-op] Корабль '{protoPkt.VesselName}' пропущен: отсутствует деталь '{missingPart}' (нет мода/DLC).", 5f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_PART_MISSING", protoPkt.VesselName, missingPart), 5f, ScreenMessageStyle.UPPER_CENTER);
                     return;
                 }
 
@@ -1262,7 +1262,7 @@ namespace KSPCoop.Client
                     RefreshTrackingStationList();
                     if (Time.unscaledTime > SuppressSpawnPopupsUntil)
                     {
-                        ScreenMessages.PostScreenMessage($"[Co-op] Появился корабль: {protoPkt.VesselName}", 4f, ScreenMessageStyle.UPPER_CENTER);
+                        ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_VESSEL_APPEARED", protoPkt.VesselName), 4f, ScreenMessageStyle.UPPER_CENTER);
                     }
                 }
             }
@@ -1403,7 +1403,7 @@ namespace KSPCoop.Client
                             OnJoinedDockedVesselAsCoPilot?.Invoke(pkt.SurvivingVesselId);
                         }
                     }
-                    ScreenMessages.PostScreenMessage("[Co-op] Стыковка завершена! Корабли объединены в единый экипаж.", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_DOCKING_COMPLETE"), 4f, ScreenMessageStyle.UPPER_CENTER);
                 }
 
                 RefreshTrackingStationList();
@@ -1430,7 +1430,7 @@ namespace KSPCoop.Client
             if (framed.Length > PacketSerializer.MaxPacketSize)
             {
                 Debug.LogWarning($"[KSPCoop] Vessel '{v.vesselName}' proto size ({framed.Length} bytes) exceeds MaxPacketSize!");
-                ScreenMessages.PostScreenMessage($"[Co-op] Корабль '{v.vesselName}' слишком велик для передачи ({framed.Length / (1024 * 1024)} МБ).", 5f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_VESSEL_TOO_LARGE", v.vesselName, framed.Length / (1024 * 1024)), 5f, ScreenMessageStyle.UPPER_CENTER);
                 return;
             }
             _net.Send(framed);
@@ -1606,7 +1606,7 @@ namespace KSPCoop.Client
                     MergedProto = BuildVesselProtoPacket(surviving)
                 };
                 _net.Send(PacketSerializer.SerializeVesselDockMerge(mergePkt));
-                ScreenMessages.PostScreenMessage($"[Co-op] Корабли состыкованы: {surviving.vesselName}", 3.5f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_VESSELS_DOCKED", surviving.vesselName), 3.5f, ScreenMessageStyle.UPPER_CENTER);
             }
         }
 
@@ -1682,7 +1682,7 @@ namespace KSPCoop.Client
             string vid = pv.vesselID.ToString();
             if (IsActingAsCoPilotOn(vid) || !HasAuthority(vid))
             {
-                ScreenMessages.PostScreenMessage("[Co-op] Вы не можете эвакуировать чужой корабль!", 4f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_CANNOT_RECOVER_REMOTE"), 4f, ScreenMessageStyle.UPPER_CENTER);
                 return;
             }
             if (HasAuthority(vid))

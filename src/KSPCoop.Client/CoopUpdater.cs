@@ -16,7 +16,7 @@ namespace KSPCoop.Client
     /// </summary>
     public class CoopUpdater
     {
-        public const string CurrentVersion = "1.0.2";
+        public const string CurrentVersion = "1.0.3";
 
         public string RepoSlug { get; set; } = UpdateVersionHelper.DefaultGitHubRepo;
 
@@ -42,7 +42,7 @@ namespace KSPCoop.Client
             IsChecking = true;
             if (manual)
             {
-                StatusText = "Проверка обновлений...";
+                StatusText = CoopL10n.Tr("UPDATER_CHECKING");
             }
 
             string repo = string.IsNullOrWhiteSpace(RepoSlug)
@@ -78,19 +78,19 @@ namespace KSPCoop.Client
                         if (UpdateVersionHelper.IsNewerVersion(tagName, CurrentVersion))
                         {
                             UpdateAvailable = true;
-                            StatusText = $"Доступна новая версия: {tagName} (текущая v{CurrentVersion})";
+                            StatusText = CoopL10n.Tr("UPDATER_AVAILABLE", tagName, CurrentVersion);
                             UnityEngine.Debug.Log($"[KSPCoop] Update available: {tagName} -> {assetUrl}");
                         }
                         else
                         {
                             UpdateAvailable = false;
-                            StatusText = manual ? $"У вас актуальная версия (v{CurrentVersion})." : string.Empty;
+                            StatusText = manual ? CoopL10n.Tr("UPDATER_LATEST", CurrentVersion) : string.Empty;
                         }
                     }
                     else
                     {
                         UpdateAvailable = false;
-                        StatusText = manual ? "Не удалось найти релиз KSPCoop_Release.zip." : string.Empty;
+                        StatusText = manual ? CoopL10n.Tr("UPDATER_NOT_FOUND") : string.Empty;
                     }
                 }
                 catch (WebException wex)
@@ -100,8 +100,8 @@ namespace KSPCoop.Client
                     {
                         var httpResp = wex.Response as HttpWebResponse;
                         StatusText = httpResp != null && httpResp.StatusCode == HttpStatusCode.NotFound
-                            ? "Релизы на GitHub ещё не опубликованы."
-                            : $"Ошибка проверки: {wex.Message}";
+                            ? CoopL10n.Tr("UPDATER_NO_RELEASES")
+                            : CoopL10n.Tr("UPDATER_CHECK_ERROR", wex.Message);
                     }
                     UnityEngine.Debug.Log($"[KSPCoop] Update check skipped/failed: {wex.Message}");
                 }
@@ -110,7 +110,7 @@ namespace KSPCoop.Client
                     UpdateAvailable = false;
                     if (manual)
                     {
-                        StatusText = $"Ошибка проверки: {ex.Message}";
+                        StatusText = CoopL10n.Tr("UPDATER_CHECK_ERROR", ex.Message);
                     }
                     UnityEngine.Debug.LogWarning($"[KSPCoop] Update check error: {ex.Message}");
                 }
@@ -126,7 +126,7 @@ namespace KSPCoop.Client
         {
             if (string.IsNullOrEmpty(DownloadUrl))
             {
-                StatusText = "Нет ссылки для скачивания.";
+                StatusText = CoopL10n.Tr("UPDATER_NO_URL");
                 return;
             }
 
@@ -137,7 +137,7 @@ namespace KSPCoop.Client
 
             IsDownloading = true;
             DownloadProgress = 0;
-            StatusText = "Скачивание обновления...";
+            StatusText = CoopL10n.Tr("UPDATER_DOWNLOADING");
 
             string url = DownloadUrl;
             string kspRoot = KSPUtil.ApplicationRootPath.TrimEnd('\\', '/');
@@ -166,7 +166,7 @@ namespace KSPCoop.Client
                         wc.DownloadProgressChanged += (s, e) =>
                         {
                             DownloadProgress = e.ProgressPercentage;
-                            StatusText = $"Скачивание: {DownloadProgress}%";
+                            StatusText = CoopL10n.Tr("UPDATER_PROGRESS", DownloadProgress);
                         };
 
                         var doneEvent = new ManualResetEventSlim(false);
@@ -188,12 +188,12 @@ namespace KSPCoop.Client
 
                     if (!File.Exists(zipPath) || new FileInfo(zipPath).Length < 1024)
                     {
-                        throw new InvalidDataException("Скачанный архив повреждён или пуст.");
+                        throw new InvalidDataException(CoopL10n.Tr("UPDATER_CORRUPT"));
                     }
 
                     WriteApplyBatchScript(batPath, currentPid, zipPath, extractDir, pluginsDir, kspExe, restartKsp);
 
-                    StatusText = "Применение обновления, KSP закрывается...";
+                    StatusText = CoopL10n.Tr("UPDATER_APPLYING");
                     var psi = new ProcessStartInfo
                     {
                         FileName = batPath,
@@ -207,7 +207,7 @@ namespace KSPCoop.Client
                 }
                 catch (Exception ex)
                 {
-                    StatusText = $"Ошибка загрузки: {ex.Message}";
+                    StatusText = CoopL10n.Tr("UPDATER_DOWNLOAD_ERROR", ex.Message);
                     UnityEngine.Debug.LogError($"[KSPCoop] Update download failed: {ex}");
                     IsDownloading = false;
                     Interlocked.Exchange(ref _downloadInFlight, 0);

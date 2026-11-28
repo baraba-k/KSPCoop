@@ -62,7 +62,7 @@ namespace KSPCoop.Client
         private string _joinPassword = "";
 
         private string _playerName = "Jebediah";
-        private string _statusMessage = "Не подключено";
+        private string _statusMessage = string.Empty;
         public static CoopUpdater Updater { get; private set; }
         private static bool _updateCheckedThisSession;
 
@@ -110,7 +110,7 @@ namespace KSPCoop.Client
             {
                 if (Versioning.version_major != 1 || Versioning.version_minor != 12)
                 {
-                    warnings.Add($"KSP {Versioning.version_major}.{Versioning.version_minor}.{Versioning.Revision} (ожидалась 1.12.5)");
+                    warnings.Add(CoopL10n.Tr("MSG_COMPAT_KSP_VER", Versioning.version_major, Versioning.version_minor, Versioning.Revision));
                 }
             }
             catch { }
@@ -127,7 +127,7 @@ namespace KSPCoop.Client
                         {
                             if (asmName.IndexOf(riskyMods[r], StringComparison.OrdinalIgnoreCase) >= 0)
                             {
-                                warnings.Add($"конфликтный мод {asmName}");
+                                warnings.Add(CoopL10n.Tr("MSG_COMPAT_MOD", asmName));
                             }
                         }
                     }
@@ -175,11 +175,11 @@ namespace KSPCoop.Client
                 CoPilotInput.LeaveCurrentVessel();
                 if (isDestroyed)
                 {
-                    ScreenMessages.PostScreenMessage("[Co-op] Корабль экипажа потерпел крушение!", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_CREW_CRASHED"), 4f, ScreenMessageStyle.UPPER_CENTER);
                 }
                 else
                 {
-                    ScreenMessages.PostScreenMessage("[Co-op] Корабль экипажа убран / эвакуирован. Возврат в ЦУП...", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_CREW_RECOVERED"), 4f, ScreenMessageStyle.UPPER_CENTER);
                     if (HighLogic.LoadedScene == GameScenes.FLIGHT)
                     {
                         try { KSP.UI.Dialogs.FlightResultsDialog.Close(); } catch { }
@@ -194,9 +194,10 @@ namespace KSPCoop.Client
             VesselSync.OnAutoJoinedRemoteVessel = vid =>
             {
                 CoPilotInput.JoinVesselAsCoPilot(vid, CoPilotRole.Observer);
-                ScreenMessages.PostScreenMessage("[Co-op] Вы перешли на корабль друга в режиме наблюдателя (Зритель).", 4f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_JOINED_OBSERVER"), 4f, ScreenMessageStyle.UPPER_CENTER);
             };
 
+            _statusMessage = CoopL10n.Tr("STATUS_NOT_CONNECTED");
             _localDlcInfo = DetectInstalledDlcs();
             CheckKspVersionAndModCompatibility();
             if (Updater == null)
@@ -221,13 +222,13 @@ namespace KSPCoop.Client
                 CoPilotInput?.RemoveCoPilotLocks();
                 InputLockManager.RemoveControlLock("KSPCoop_PadOccupied");
                 InputLockManager.RemoveControlLock("KSPCoop_SaveLoadLock");
-                _statusMessage = $"Отключено: {reason}";
+                _statusMessage = CoopL10n.Tr("STATUS_DISCONNECTED_REASON", reason);
                 _transitioningToCareer = false;
-                ScreenMessages.PostScreenMessage($"[Co-op] Отключено: {reason}", 4f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_DISCONNECTED_PREFIX", reason), 4f, ScreenMessageStyle.UPPER_CENTER);
 
                 if (!IsHosting && HighLogic.LoadedScene != GameScenes.MAINMENU)
                 {
-                    ScreenMessages.PostScreenMessage("[Co-op] Связь с сервером потеряна. Возврат в главное меню...", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_LOST_CONNECTION"), 4f, ScreenMessageStyle.UPPER_CENTER);
                     HighLogic.LoadScene(GameScenes.MAINMENU);
                 }
             };
@@ -262,7 +263,7 @@ namespace KSPCoop.Client
             if (VesselSync.IsLaunchSiteOccupied(siteName, out string occupiedBy))
             {
                 ScreenMessages.PostScreenMessage(
-                    $"[Co-op] СТАРТ ЗАБЛОКИРОВАН: Площадка ({siteName}) занята кораблём '{occupiedBy}'!",
+                    CoopL10n.Tr("MSG_PAD_OCCUPIED", siteName, occupiedBy),
                     5f, ScreenMessageStyle.UPPER_CENTER);
                 try
                 {
@@ -437,7 +438,7 @@ namespace KSPCoop.Client
             catch (Exception ex)
             {
                 _transitioningToCareer = false;
-                _statusMessage = $"Ошибка входа в игру: {ex.Message}";
+                _statusMessage = CoopL10n.Tr("STATUS_ERROR_GAME_JOIN", ex.Message);
                 Debug.LogError($"[KSPCoop] Failed to enter career scene: {ex}");
             }
         }
@@ -679,8 +680,8 @@ namespace KSPCoop.Client
                     : _hostBindIp.Trim();
 
                 Net.Connect(connectTarget, srv.BoundPort, _playerName, _hostPassword, _localDlcInfo);
-                _statusMessage = $"Сервер запущен на порту {srv.BoundPort}";
-                ScreenMessages.PostScreenMessage($"[Co-op] Сервер запущен! Порт: {srv.BoundPort}", 4f, ScreenMessageStyle.UPPER_CENTER);
+                _statusMessage = CoopL10n.Tr("STATUS_SERVER_BOUND", srv.BoundPort);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_SERVER_STARTED", srv.BoundPort), 4f, ScreenMessageStyle.UPPER_CENTER);
 
                 if (!alreadyInCareer)
                 {
@@ -692,7 +693,7 @@ namespace KSPCoop.Client
             catch (Exception ex)
             {
                 StopEmbeddedServer();
-                _statusMessage = $"Ошибка запуска сервера: {ex.Message}";
+                _statusMessage = CoopL10n.Tr("STATUS_SERVER_START_FAIL", ex.Message);
                 Debug.LogError($"[KSPCoop] Failed to start embedded server: {ex}");
             }
         }
@@ -708,7 +709,7 @@ namespace KSPCoop.Client
             {
                 Net.Disconnect();
             }
-            _statusMessage = "Сервер остановлен";
+            _statusMessage = CoopL10n.Tr("STATUS_SERVER_STOPPED");
         }
 
         private void HandlePacket(NetPacket pkt)
@@ -728,8 +729,8 @@ namespace KSPCoop.Client
 
                     if (!success)
                     {
-                        _statusMessage = $"Отказ входа: {message}";
-                        ScreenMessages.PostScreenMessage($"[Co-op] Ошибка подключения: {message}", 5f, ScreenMessageStyle.UPPER_CENTER);
+                        _statusMessage = CoopL10n.Tr("STATUS_AUTH_REJECT", message);
+                        ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_CONNECT_ERROR", message), 5f, ScreenMessageStyle.UPPER_CENTER);
                         Net.Disconnect();
                         return;
                     }
@@ -741,17 +742,17 @@ namespace KSPCoop.Client
                     _pendingWarpIndex = warpIndex;
                     _pendingWarpIsPhysics = isPhysicsWarp;
                     _statusMessage = IsHosting
-                        ? $"Хост: {_playerName} (ID {assignedId}) | Порт {EmbeddedServer.BoundPort}"
-                        : $"Подключено: {_playerName} (ID {assignedId})";
+                        ? CoopL10n.Tr("STATUS_HOSTING", _playerName, assignedId, EmbeddedServer.BoundPort)
+                        : CoopL10n.Tr("STATUS_CONNECTED_CLIENT", _playerName, assignedId);
 
-                    ScreenMessages.PostScreenMessage($"[Co-op] Подключено к серверу! (ID: {assignedId})", 3f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_CONNECTED_ID", assignedId), 3f, ScreenMessageStyle.UPPER_CENTER);
                     if (!string.IsNullOrEmpty(message) && message.StartsWith("DLC_MISMATCH", StringComparison.Ordinal))
                     {
-                        ScreenMessages.PostScreenMessage($"[Co-op] Внимание: несовпадение DLC ({message}). Корабли с деталями отсутствующих DLC будут скрыты.", 6f, ScreenMessageStyle.UPPER_CENTER);
+                        ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_DLC_MISMATCH", message), 6f, ScreenMessageStyle.UPPER_CENTER);
                     }
                     if (!string.IsNullOrEmpty(_compatWarning))
                     {
-                        ScreenMessages.PostScreenMessage($"[Co-op] Совместимость: {_compatWarning}", 5f, ScreenMessageStyle.UPPER_CENTER);
+                        ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_COMPAT_WARN", _compatWarning), 5f, ScreenMessageStyle.UPPER_CENTER);
                     }
                     SendSceneUpdate();
 
@@ -895,7 +896,7 @@ namespace KSPCoop.Client
                     {
                         string sname = br.ReadString();
                         double ut = br.ReadDouble();
-                        ScreenMessages.PostScreenMessage($"[Co-op] Быстрое сохранение '{sname}' (UT={ut:F0})", 3f, ScreenMessageStyle.UPPER_CENTER);
+                        ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_QUICKSAVE_DONE", sname, ut), 3f, ScreenMessageStyle.UPPER_CENTER);
                     }
                     break;
 
@@ -914,7 +915,7 @@ namespace KSPCoop.Client
                                 _pendingQuickloadFocusAt = Time.unscaledTime + 0.35f;
                             }
                         }
-                        ScreenMessages.PostScreenMessage($"[Co-op] Быстрая загрузка '{sname}' -> UT={ut:F0}", 4f, ScreenMessageStyle.UPPER_CENTER);
+                        ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_QUICKLOAD_DONE", sname, ut), 4f, ScreenMessageStyle.UPPER_CENTER);
                     }
                     break;
 
@@ -923,8 +924,8 @@ namespace KSPCoop.Client
                     using (var br = new BinaryReader(ms, System.Text.Encoding.UTF8))
                     {
                         string reason = br.ReadString();
-                        _statusMessage = $"Сервер остановлен: {reason}";
-                        ScreenMessages.PostScreenMessage($"[Co-op] {reason} Возврат в главное меню...", 5f, ScreenMessageStyle.UPPER_CENTER);
+                        _statusMessage = CoopL10n.Tr("STATUS_SERVER_STOPPED_REASON", reason);
+                        ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_SERVER_STOPPED_RETURN", reason), 5f, ScreenMessageStyle.UPPER_CENTER);
                     }
                     if (Net != null && Net.IsConnected)
                     {
@@ -948,7 +949,7 @@ namespace KSPCoop.Client
                 bool existed = oldList.Exists(x => x.PlayerId == p.PlayerId);
                 if (!existed)
                 {
-                    ScreenMessages.PostScreenMessage($"[Co-op] Игрок {p.PlayerName} зашёл на сервер!", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_PLAYER_JOINED", p.PlayerName), 4f, ScreenMessageStyle.UPPER_CENTER);
                 }
             }
             for (int i = 0; i < oldList.Count; i++)
@@ -958,7 +959,7 @@ namespace KSPCoop.Client
                 bool stillHere = newList.Exists(x => x.PlayerId == p.PlayerId);
                 if (!stillHere)
                 {
-                    ScreenMessages.PostScreenMessage($"[Co-op] Игрок {p.PlayerName} вышел с сервера.", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_PLAYER_LEFT", p.PlayerName), 4f, ScreenMessageStyle.UPPER_CENTER);
                 }
             }
         }
@@ -982,7 +983,7 @@ namespace KSPCoop.Client
             if (!_guiVisible) return;
 
             GUI.skin = HighLogic.Skin;
-            _windowRect = GUILayout.Window(987654, _windowRect, DrawWindow, "KSP Co-op Career Multiplayer", GUILayout.Width(420), GUILayout.MinHeight(540));
+            _windowRect = GUILayout.Window(987654, _windowRect, DrawWindow, CoopL10n.Tr("WINDOW_TITLE"), GUILayout.Width(420), GUILayout.MinHeight(540));
 
             if (TimeSync != null && TimeSync.IsVotingActive)
             {
@@ -1119,14 +1120,14 @@ namespace KSPCoop.Client
                 GUILayout.Space(10);
                 GUILayout.Label(CoopL10n.Tr("COOP_SAVES"));
                 GUILayout.BeginHorizontal();
-                if (GUILayout.Button("Quicksave (F5)"))
+                if (GUILayout.Button(CoopL10n.Tr("BTN_QUICKSAVE")))
                 {
                     Net.Send(PacketSerializer.FramePacket(PacketType.QuicksaveInitiate, bw =>
                     {
                         PacketSerializer.WriteString(bw, "coop_quicksave");
                     }));
                 }
-                if (GUILayout.Button("Quickload (F9)"))
+                if (GUILayout.Button(CoopL10n.Tr("BTN_QUICKLOAD")))
                 {
                     Net.Send(PacketSerializer.FramePacket(PacketType.QuickloadInitiate, bw =>
                     {
@@ -1290,19 +1291,19 @@ namespace KSPCoop.Client
                             FlightCamera.fetch.SetTargetVessel(v);
                     }
                     catch { }
-                    ScreenMessages.PostScreenMessage($"[Co-op] Вы перешли на борт корабля {v.vesselName} (Роль: {role})", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_BOARDED_VESSEL", v.vesselName, role), 4f, ScreenMessageStyle.UPPER_CENTER);
                     return;
                 }
             }
 
             if (vesselIdx >= 0)
             {
-                ScreenMessages.PostScreenMessage("[Co-op] Загрузка корабля экипажа...", 4f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_LOADING_CREW_VESSEL"), 4f, ScreenMessageStyle.UPPER_CENTER);
                 FlightDriver.StartAndFocusVessel(HighLogic.CurrentGame, vesselIdx);
             }
             else
             {
-                ScreenMessages.PostScreenMessage("[Co-op] Корабль ещё синхронизируется. Подождите пару секунд...", 4f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_VESSEL_SYNCING"), 4f, ScreenMessageStyle.UPPER_CENTER);
             }
         }
 

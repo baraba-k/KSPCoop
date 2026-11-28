@@ -121,13 +121,13 @@ namespace KSPCoop.Client
             switch (sex.SocketErrorCode)
             {
                 case SocketError.TimedOut:
-                    return "Тайм-аут подключения (4.5 с). Проверьте IP, порт, брандмауэр, Radmin VPN или проброс портов (NAT).";
+                    return CoopL10n.Tr("NET_ERR_TIMEOUT");
                 case SocketError.ConnectionRefused:
-                    return "Сервер отклонил подключение. Убедитесь, что хост запустил сервер и указан верный порт.";
+                    return CoopL10n.Tr("NET_ERR_REFUSED");
                 case SocketError.HostNotFound:
-                    return "Адрес сервера не найден. Проверьте правильность IP или домена.";
+                    return CoopL10n.Tr("NET_ERR_NOT_FOUND");
                 default:
-                    return $"Ошибка сети ({sex.SocketErrorCode}): {sex.Message}";
+                    return CoopL10n.Tr("NET_ERR_GENERIC", sex.SocketErrorCode, sex.Message);
             }
         }
 

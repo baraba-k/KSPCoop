@@ -297,7 +297,7 @@ namespace KSPCoop.Client
             if (playerId == _net.LocalPlayerId)
             {
                 _localRole = role;
-                ScreenMessages.PostScreenMessage($"[Co-op] Ваша роль на корабле: {role}", 3f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_ROLE_ASSIGNED", role), 3f, ScreenMessageStyle.UPPER_CENTER);
             }
             else
             {
@@ -324,7 +324,7 @@ namespace KSPCoop.Client
 
             if (!CoPilotInputMixer.CanPerformAction(_localRole, action))
             {
-                ScreenMessages.PostScreenMessage($"[Co-op] Действие {action} недоступно для роли {_localRole}", 2.5f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_ACTION_BLOCKED", action, _localRole), 2.5f, ScreenMessageStyle.UPPER_CENTER);
                 return;
             }
 
@@ -361,7 +361,7 @@ namespace KSPCoop.Client
             {
                 case DiscreteVesselAction.Stage:
                     KSP.UI.Screens.StageManager.ActivateNextStage();
-                    ScreenMessages.PostScreenMessage($"[Co-op] Активирована ступень!", 2.5f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_STAGE_ACTIVATED"), 2.5f, ScreenMessageStyle.UPPER_CENTER);
                     break;
 
                 case DiscreteVesselAction.ToggleSAS:
