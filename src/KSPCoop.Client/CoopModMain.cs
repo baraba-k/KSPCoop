@@ -1044,7 +1044,8 @@ namespace KSPCoop.Client
                 else if (Updater.UpdateAvailable && !Updater.IsDownloading)
                 {
                     GUI.backgroundColor = Color.green;
-                    if (GUILayout.Button(CoopL10n.Tr("BTN_UPDATE_AVAILABLE", Updater.LatestVersion), GUILayout.Height(28)))
+                    var btnStyle = new GUIStyle(GUI.skin.button) { wordWrap = true };
+                    if (GUILayout.Button(CoopL10n.Tr("BTN_UPDATE_AVAILABLE", Updater.LatestVersion), btnStyle, GUILayout.MaxWidth(396), GUILayout.MinHeight(28)))
                     {
                         Updater.StartDownloadAndApply(true);
                     }
