@@ -42,6 +42,7 @@ namespace KSPCoop.Tests
             TestVesselStateGeodeticAndShutdown();
             TestChatPingAndBodyNameSerialization();
             TestContractProgressDeltaSerialization();
+            TestScienceSubjectSerialization();
             TestServerClientEndToEnd();
             TestEmbeddedHostPasswordAndSeed();
             TestAtmosphericWarpLockAndSceneProtoSync();
@@ -325,6 +326,46 @@ namespace KSPCoop.Tests
                 CareerDeltaPacket delta = PacketSerializer.DeserializeCareerDelta(pkt.Payload);
                 Assert(delta.DeltaType == CareerDeltaType.ContractProgress, "ContractProgress Type Preserved");
                 Assert(delta.StringKey == "11111111-1111-1111-1111-111111111111" && delta.StringPayload == node, "ContractProgress Payload Preserved");
+            }
+        }
+
+        private static void TestScienceSubjectSerialization()
+        {
+            Console.WriteLine("\n--- Testing Science Subject Serialization ---");
+            var snapshot = new CareerStateSnapshot
+            {
+                Revision = 9,
+                Funds = 1000,
+                Science = 42.5f,
+                Reputation = 10
+            };
+            snapshot.ScienceSubjects.Add(new ScienceSubjectRecord
+            {
+                SubjectId = "mysteryGoo@KerbinSrfLanded",
+                SerializedNode = "SUBJECT { id = mysteryGoo@KerbinSrfLanded science = 5.5 }"
+            });
+
+            using (var ms = new MemoryStream(PacketSerializer.SerializeCareerSnapshot(snapshot)))
+            {
+                NetPacket pkt = PacketSerializer.ReadFramedPacket(ms);
+                CareerStateSnapshot unpacked = PacketSerializer.DeserializeCareerSnapshot(pkt.Payload);
+                Assert(unpacked.ScienceSubjects.Count == 1, "Science Subject Snapshot Count");
+                Assert(unpacked.ScienceSubjects[0].SubjectId == "mysteryGoo@KerbinSrfLanded", "Science Subject ID Preserved");
+                Assert(unpacked.ScienceSubjects[0].SerializedNode.Contains("science = 5.5"), "Science Subject Node Preserved");
+            }
+
+            byte[] delta = PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
+            {
+                BaseRevision = 9,
+                DeltaType = CareerDeltaType.ScienceSubject,
+                StringKey = "mysteryGoo@KerbinSrfLanded",
+                StringPayload = "SUBJECT { science = 5.5 }"
+            });
+            using (var ms = new MemoryStream(delta))
+            {
+                NetPacket pkt = PacketSerializer.ReadFramedPacket(ms);
+                CareerDeltaPacket unpacked = PacketSerializer.DeserializeCareerDelta(pkt.Payload);
+                Assert(unpacked.DeltaType == CareerDeltaType.ScienceSubject && unpacked.StringKey.Contains("mysteryGoo"), "Science Subject Delta Roundtrip");
             }
         }
 

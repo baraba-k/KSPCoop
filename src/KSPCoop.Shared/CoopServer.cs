@@ -945,6 +945,23 @@ namespace KSPCoop.Shared
                         if (!UpdateContractRecord(delta))
                             return;
                         break;
+                    case CareerDeltaType.ScienceSubject:
+                        if (string.IsNullOrEmpty(delta.StringKey) || string.IsNullOrEmpty(delta.StringPayload))
+                            return;
+                        var scienceSubject = Career.ScienceSubjects.Find(s => s.SubjectId == delta.StringKey);
+                        if (scienceSubject == null)
+                        {
+                            Career.ScienceSubjects.Add(new ScienceSubjectRecord
+                            {
+                                SubjectId = delta.StringKey,
+                                SerializedNode = delta.StringPayload
+                            });
+                        }
+                        else
+                        {
+                            scienceSubject.SerializedNode = delta.StringPayload;
+                        }
+                        break;
                     case CareerDeltaType.Milestone:
                         if (string.IsNullOrEmpty(delta.StringKey) || !Career.CompletedMilestones.Add(delta.StringKey))
                             return;

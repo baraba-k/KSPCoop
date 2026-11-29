@@ -68,6 +68,7 @@ namespace KSPCoop.Client
             GameEvents.onGameSceneLoadRequested.Add(OnSceneLoadRequested);
             GameEvents.onLevelWasLoadedGUIReady.Add(OnLevelLoaded);
             GameEvents.OnProgressComplete.Add(OnProgressComplete);
+            GameEvents.OnScienceRecieved.Add(OnScienceReceived);
 
             RefreshTrackedBaselines();
         }
@@ -94,6 +95,7 @@ namespace KSPCoop.Client
             GameEvents.onGameSceneLoadRequested.Remove(OnSceneLoadRequested);
             GameEvents.onLevelWasLoadedGUIReady.Remove(OnLevelLoaded);
             GameEvents.OnProgressComplete.Remove(OnProgressComplete);
+            GameEvents.OnScienceRecieved.Remove(OnScienceReceived);
         }
 
         private void OnSceneLoadRequested(GameScenes scene)
@@ -549,6 +551,12 @@ namespace KSPCoop.Client
                     ApplyContractRecordLocally(cr);
                 }
 
+                if (snap.ScienceSubjects != null)
+                {
+                    foreach (var subject in snap.ScienceSubjects)
+                        ApplyScienceSubjectLocally(subject);
+                }
+
                 if (snap.Kerbals != null && snap.Kerbals.Count > 0)
                 {
                     ApplyKerbalRosterLocally(snap.Kerbals);
@@ -623,6 +631,14 @@ namespace KSPCoop.Client
 
                     case CareerDeltaType.ContractProgress:
                         ApplyContractProgressLocally(delta.StringKey, delta.StringPayload);
+                        break;
+
+                    case CareerDeltaType.ScienceSubject:
+                        ApplyScienceSubjectLocally(new ScienceSubjectRecord
+                        {
+                            SubjectId = delta.StringKey,
+                            SerializedNode = delta.StringPayload
+                        });
                         break;
 
                     case CareerDeltaType.ContractAccepted:
@@ -1094,6 +1110,43 @@ namespace KSPCoop.Client
                 DeltaType = CareerDeltaType.FundsChanged,
                 NumericDelta = delta
             }));
+        }
+
+        private void OnScienceReceived(float scienceAmount, ScienceSubject subject, ProtoVessel vessel, bool reduced)
+        {
+            if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected || subject == null ||
+                string.IsNullOrEmpty(subject.id))
+                return;
+
+            var node = new ConfigNode("SUBJECT");
+            subject.Save(node);
+            _net.Send(PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
+            {
+                BaseRevision = _currentRevision,
+                DeltaType = CareerDeltaType.ScienceSubject,
+                StringKey = subject.id,
+                StringPayload = node.ToString()
+            }));
+        }
+
+        private static void ApplyScienceSubjectLocally(ScienceSubjectRecord record)
+        {
+            if (record == null || string.IsNullOrEmpty(record.SubjectId) ||
+                string.IsNullOrEmpty(record.SerializedNode) || ResearchAndDevelopment.Instance == null)
+                return;
+
+            ScienceSubject subject = ResearchAndDevelopment.GetSubjectByID(record.SubjectId);
+            if (subject == null) return;
+            try
+            {
+                ConfigNode parsed = ConfigNode.Parse(record.SerializedNode);
+                ConfigNode subjectNode = parsed?.GetNode("SUBJECT") ?? parsed;
+                if (subjectNode != null) subject.Load(subjectNode);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[KSPCoop] Failed to apply science subject {record.SubjectId}: {ex.Message}");
+            }
         }
 
         private void OnScienceChanged(float newTotal, TransactionReasons reason)

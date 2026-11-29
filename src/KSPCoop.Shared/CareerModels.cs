@@ -18,7 +18,8 @@ namespace KSPCoop.Shared
         FacilityUpgraded = 8,
         KerbalHiredOrUpdated = 9,
         Milestone = 10,
-        ContractProgress = 11
+        ContractProgress = 11,
+        ScienceSubject = 12
     }
 
     public enum CareerTransactionReason : byte
@@ -61,6 +62,13 @@ namespace KSPCoop.Shared
     }
 
     [Serializable]
+    public class ScienceSubjectRecord
+    {
+        public string SubjectId { get; set; }
+        public string SerializedNode { get; set; }
+    }
+
+    [Serializable]
     public class CareerStateSnapshot
     {
         public long Revision { get; set; }
@@ -71,6 +79,7 @@ namespace KSPCoop.Shared
         public Dictionary<string, float> FacilityLevels { get; set; } = new Dictionary<string, float>();
         public List<ContractRecord> Contracts { get; set; } = new List<ContractRecord>();
         public List<KerbalRecord> Kerbals { get; set; } = new List<KerbalRecord>();
+        public List<ScienceSubjectRecord> ScienceSubjects { get; set; } = new List<ScienceSubjectRecord>();
         public HashSet<string> CompletedMilestones { get; set; } = new HashSet<string>();
 
         /// <summary>

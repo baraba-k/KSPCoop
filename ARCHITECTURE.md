@@ -59,9 +59,9 @@ Accepted, completed, failed, and cancelled contracts are synchronized, but the
 career checksum deliberately includes only active contracts. Finished contracts
 are archived in `ContractsFinished` without recreating duplicates.
 
-Full `ScienceData` synchronization (experiments, reports, and laboratory
-contents) is planned for v1.3.0. The current v1.2.x line synchronizes the
-career Science total, not individual experiment data.
+v1.3.0 synchronizes `ScienceSubject` values and diminishing returns. Full
+`ScienceData` payloads inside experiment modules and laboratories still require
+per-module vessel synchronization and remain a separate block.
 
 Active contract nodes are polled once per second. When a parameter state changes,
 the client sends a `ContractProgress` delta with the updated contract node. The

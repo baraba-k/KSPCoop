@@ -25,7 +25,7 @@ namespace KSPCoop.Shared
     public static class PacketSerializer
     {
         public const int MaxPacketSize = 16 * 1024 * 1024; // 16 MB for full Career/Vessel ConfigNode snapshots
-        public const int ProtocolVersion = 7;
+        public const int ProtocolVersion = 8;
 
         public static byte[] FramePacket(PacketType type, Action<BinaryWriter> writePayload)
         {
@@ -275,6 +275,13 @@ namespace KSPCoop.Shared
                     WriteKerbal(bw, k);
                 }
 
+                bw.Write(snap.ScienceSubjects.Count);
+                foreach (var s in snap.ScienceSubjects)
+                {
+                    WriteString(bw, s.SubjectId);
+                    WriteString(bw, s.SerializedNode);
+                }
+
                 bw.Write(snap.CompletedMilestones.Count);
                 foreach (var m in snap.CompletedMilestones)
                     WriteString(bw, m);
@@ -319,6 +326,19 @@ namespace KSPCoop.Shared
                 for (int i = 0; i < kerbalCount; i++)
                 {
                     snap.Kerbals.Add(ReadKerbal(br));
+                }
+
+                if (ms.Position + 4 <= ms.Length)
+                {
+                    int scienceCount = br.ReadInt32();
+                    for (int i = 0; i < scienceCount; i++)
+                    {
+                        snap.ScienceSubjects.Add(new ScienceSubjectRecord
+                        {
+                            SubjectId = br.ReadString(),
+                            SerializedNode = br.ReadString()
+                        });
+                    }
                 }
 
                 if (ms.Position + 4 <= ms.Length)
