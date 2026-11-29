@@ -143,6 +143,7 @@ namespace KSPCoop.Client
 
         private float _lastDebrisSendUnscaledTime = 0f;
         private float _lastDedupeTime = 0f;
+        private string _selectedDebrisVid = string.Empty;
         private readonly Dictionary<string, float> _lastVisibleCheck = new Dictionary<string, float>();
         // Ignore incoming state/proto for a short window after a local topology change
         // (EVA, decouple, dock, undock). This prevents stale packets from recreating a
@@ -740,6 +741,7 @@ namespace KSPCoop.Client
         public void Update()
         {
             if (!_net.IsConnected || _isSceneTransitioning) return;
+            UpdateSelectedDebrisOrbit();
 
             if (HighLogic.LoadedScene == GameScenes.TRACKSTATION)
             {
@@ -1534,10 +1536,11 @@ namespace KSPCoop.Client
                 EnsureRemoteDiscovered(v);
             }
             bool isFlightOrOrbit = sit == Vessel.Situations.FLYING || sit == Vessel.Situations.SUB_ORBITAL || sit == Vessel.Situations.ORBITING || sit == Vessel.Situations.ESCAPING;
+            bool selectedDebris = IsSelectedDebris(v);
             bool remoteDebris = v.vesselType == VesselType.Debris && pkt.OwnerPlayerId != _net.LocalPlayerId;
-            bool addedRenderer = EnsureOrbitRenderer(v, !remoteDebris);
+            bool addedRenderer = EnsureOrbitRenderer(v, !remoteDebris || selectedDebris);
             ApplyRemoteOrbitColor(v, pkt.OwnerPlayerId);
-            if (v.vesselType == VesselType.EVA || remoteDebris)
+            if (v.vesselType == VesselType.EVA || (remoteDebris && !selectedDebris))
             {
                 if (v.orbitDriver?.Renderer != null)
                     v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.OFF;
@@ -3067,6 +3070,47 @@ namespace KSPCoop.Client
             renderer.SetColor(color);
         }
 
+        private static Vessel GetSelectedDebris()
+        {
+            if (MapView.fetch == null) return null;
+            MapObject target = MapView.MapCamera?.target;
+            if (target == null || target.vessel == null) return null;
+            return target.vessel.vesselType == VesselType.Debris ? target.vessel : null;
+        }
+
+        private static bool IsSelectedDebris(Vessel v)
+        {
+            return v != null && GetSelectedDebris() == v;
+        }
+
+        private void UpdateSelectedDebrisOrbit()
+        {
+            Vessel selected = GetSelectedDebris();
+            string selectedId = selected != null ? selected.id.ToString() : string.Empty;
+            if (selected != null) EnsureOrbitRenderer(selected, true);
+            if (selectedId == _selectedDebrisVid) return;
+
+            string previousId = _selectedDebrisVid;
+            _selectedDebrisVid = selectedId;
+            if (string.IsNullOrEmpty(previousId) || FlightGlobals.Vessels == null) return;
+
+            Vessel previous = null;
+            for (int i = 0; i < FlightGlobals.Vessels.Count; i++)
+            {
+                Vessel v = FlightGlobals.Vessels[i];
+                if (v != null && v.id.ToString() == previousId)
+                {
+                    previous = v;
+                    break;
+                }
+            }
+            if (previous != null)
+            {
+                bool allowDebrisMap = !IsRemoteOwned(previousId) && !_remoteOwners.ContainsKey(previousId);
+                EnsureOrbitRenderer(previous, allowDebrisMap);
+            }
+        }
+
         private static bool EnsureOrbitRenderer(Vessel v, bool allowDebrisMap = false)
         {
             if (v == null || !IsSyncableVesselType(v.vesselType)) return false;
@@ -3417,7 +3461,7 @@ namespace KSPCoop.Client
                     if (existing.loaded) EnsureRemoteVesselVisible(existing);
                     TuneVesselRanges(existing);
                     _authorities.TryGetValue(protoPkt.VesselId, out int existingOwner);
-                    EnsureOrbitRenderer(existing, existingOwner == _net.LocalPlayerId);
+                    EnsureOrbitRenderer(existing, existingOwner == _net.LocalPlayerId || IsSelectedDebris(existing));
                     ApplyRemoteOrbitColor(existing, existingOwner);
                     if (HighLogic.LoadedScene == GameScenes.TRACKSTATION && partCountChanged)
                     {
@@ -3607,7 +3651,7 @@ namespace KSPCoop.Client
                         if (newV.loaded) EnsureRemoteVesselVisible(newV);
 
                         _authorities.TryGetValue(protoPkt.VesselId, out int newOwner);
-                        EnsureOrbitRenderer(newV, newOwner == _net.LocalPlayerId);
+                        EnsureOrbitRenderer(newV, newOwner == _net.LocalPlayerId || IsSelectedDebris(newV));
                         ApplyRemoteOrbitColor(newV, newOwner);
 
                         // Initialize world CoMD immediately so unloaded vessel icons never appear at planet center
@@ -3680,7 +3724,7 @@ namespace KSPCoop.Client
                         if (scanned == null) continue;
                         string scannedId = scanned.id.ToString();
                         bool allowDebrisMap = !IsRemoteOwned(scannedId) && !_remoteOwners.ContainsKey(scannedId);
-                        EnsureOrbitRenderer(scanned, allowDebrisMap);
+                        EnsureOrbitRenderer(scanned, allowDebrisMap || IsSelectedDebris(scanned));
                     }
                 }
 
@@ -4456,6 +4500,7 @@ namespace KSPCoop.Client
                 if (dv == null || dv.vesselType != VesselType.Debris || dv == FlightGlobals.ActiveVessel) continue;
                 if (IsFlyingDebris(dv)) continue;
                 string dvid = dv.id.ToString();
+                if (dvid == _selectedDebrisVid) continue;
                 if (!IsRemoteOwned(dvid) && !_remoteOwners.ContainsKey(dvid)) continue;
                 if (dv.orbitDriver?.Renderer != null)
                     dv.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.OFF;
