@@ -1192,7 +1192,12 @@ namespace KSPCoop.Shared
                     foreach (var r in roster.Values)
                         if (r == CoPilotRole.Pilot) hasPilot = true;
 
-                    assignedRole = hasPilot ? CoPilotRole.CoPilot : CoPilotRole.Pilot;
+                    // If another client already owns this vessel, a joining player is a
+                    // Co-Pilot, never the Pilot. This was assigning Pilot whenever the
+                    // roster was empty and caused control/hijack confusion.
+                    bool remoteOwner = _vesselAuthority.TryGetValue(vesselId, out int owner)
+                        && owner != 0 && owner != session.PlayerId;
+                    assignedRole = (hasPilot || remoteOwner) ? CoPilotRole.CoPilot : CoPilotRole.Pilot;
                     roster[session.PlayerId] = assignedRole;
                 }
                 else
@@ -1215,6 +1220,15 @@ namespace KSPCoop.Shared
         {
             var inp = PacketSerializer.DeserializeCoPilotInput(payload);
             inp.PlayerId = session.PlayerId;
+            lock (_stateLock)
+            {
+                if (_coPilotRoles.TryGetValue(inp.VesselId, out var roster)
+                    && roster.TryGetValue(session.PlayerId, out CoPilotRole role)
+                    && role == CoPilotRole.Observer)
+                {
+                    return;
+                }
+            }
             BroadcastExcept(session.PlayerId, PacketSerializer.SerializeCoPilotInput(inp));
         }
 
@@ -1230,6 +1244,16 @@ namespace KSPCoop.Shared
                     if (!CoPilotInputMixer.CanPerformAction(role, act.Action))
                     {
                         Log($"Blocked discrete action {act.Action} from {session.PlayerName} (Role: {role})");
+                        return;
+                    }
+
+                    // Staging is allowed only for the actual control owner, even if the
+                    // client claims the Pilot role. This prevents an accidental launch
+                    // when a Co-Pilot moves a stage or presses Space.
+                    if (act.Action == DiscreteVesselAction.Stage
+                        && (!_vesselAuthority.TryGetValue(act.VesselId, out int stageOwner) || stageOwner != session.PlayerId))
+                    {
+                        Log($"Blocked staging from {session.PlayerName}: not the control owner of {act.VesselId}");
                         return;
                     }
                 }

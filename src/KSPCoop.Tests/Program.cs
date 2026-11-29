@@ -104,7 +104,7 @@ namespace KSPCoop.Tests
             Console.WriteLine("\n--- Testing Co-Pilot Input Blending & Permissions ---");
 
             Assert(CoPilotInputMixer.CanPerformAction(CoPilotRole.Pilot, DiscreteVesselAction.Stage), "Pilot can Stage");
-            Assert(CoPilotInputMixer.CanPerformAction(CoPilotRole.CoPilot, DiscreteVesselAction.Stage), "Co-Pilot can Stage when flying together");
+            Assert(!CoPilotInputMixer.CanPerformAction(CoPilotRole.CoPilot, DiscreteVesselAction.Stage), "Co-Pilot cannot Stage");
             Assert(!CoPilotInputMixer.CanPerformAction(CoPilotRole.Engineer, DiscreteVesselAction.Stage), "Engineer cannot Stage");
             Assert(CoPilotInputMixer.CanPerformAction(CoPilotRole.Engineer, DiscreteVesselAction.ActionGroup), "Engineer can trigger Action Groups");
             Assert(!CoPilotInputMixer.CanPerformAction(CoPilotRole.Observer, DiscreteVesselAction.ToggleLights), "Observer cannot toggle Lights");

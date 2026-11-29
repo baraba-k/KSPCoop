@@ -90,9 +90,12 @@ namespace KSPCoop.Shared
             switch (role)
             {
                 case CoPilotRole.Pilot:
-                case CoPilotRole.CoPilot:
-                    // Pilot and CoPilot share full flight controls, staging, and throttle
+                    // Pilot has full flight controls, staging, and throttle.
                     return true;
+                case CoPilotRole.CoPilot:
+                    // Co-Pilot shares flight controls and throttle but must not stage:
+                    // a stray Space or part interaction used to launch the rocket.
+                    return action != DiscreteVesselAction.Stage;
                 case CoPilotRole.Engineer:
                     return action == DiscreteVesselAction.ActionGroup
                         || action == DiscreteVesselAction.ToggleGear

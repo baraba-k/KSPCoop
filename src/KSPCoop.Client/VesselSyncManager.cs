@@ -144,6 +144,10 @@ namespace KSPCoop.Client
         private float _lastDebrisSendUnscaledTime = 0f;
         private float _lastDedupeTime = 0f;
         private readonly Dictionary<string, float> _lastVisibleCheck = new Dictionary<string, float>();
+        // Ignore incoming state/proto for a short window after a local topology change
+        // (EVA, decouple, dock, undock). This prevents stale packets from recreating a
+        // vessel that is already being mutated locally.
+        private readonly Dictionary<string, float> _localQuarantineUntil = new Dictionary<string, float>();
         // Pose-driven remote ships remain kinematic. Their colliders must not transfer
         // impulses to the locally simulated ship while the models overlap.
         private readonly Dictionary<string, (string activeVesselId, bool ignored)> _remoteCollisionPairs =
@@ -178,6 +182,7 @@ namespace KSPCoop.Client
             _forceProtoSyncVids.Clear();
             _localEvaVids.Clear();
             _lastVisibleCheck.Clear();
+            _localQuarantineUntil.Clear();
             _remoteCollisionPairs.Clear();
             _lastLocalReadyVid = string.Empty;
             _lastOwnedVesselId = string.Empty;
@@ -1238,6 +1243,7 @@ namespace KSPCoop.Client
         public void HandleRemoteVesselState(VesselStatePacket pkt)
         {
             if (pkt == null || string.IsNullOrEmpty(pkt.VesselId)) return;
+            if (IsQuarantined(pkt.VesselId)) return;
             if (pkt.OwnerPlayerId == _net.LocalPlayerId) return;
 
             // Never touch Vessel objects in the Editor or Space Center. KSP's editor has no
@@ -3201,9 +3207,23 @@ namespace KSPCoop.Client
             }
         }
 
+        private bool IsQuarantined(string vesselId)
+        {
+            return !string.IsNullOrEmpty(vesselId)
+                && _localQuarantineUntil.TryGetValue(vesselId, out float until)
+                && Time.unscaledTime < until;
+        }
+
+        private void QuarantineVessel(string vesselId, float seconds = 0.4f)
+        {
+            if (!string.IsNullOrEmpty(vesselId))
+                _localQuarantineUntil[vesselId] = Time.unscaledTime + seconds;
+        }
+
         public void HandleRemoteProtoVessel(VesselProtoPacket protoPkt)
         {
             if (protoPkt == null || string.IsNullOrEmpty(protoPkt.VesselId)) return;
+            if (IsQuarantined(protoPkt.VesselId)) return;
             // A recovered/removed ship must not come back from a late proto packet.
             if (_recoveredVids.Contains(protoPkt.VesselId)) return;
             if (Enum.TryParse(protoPkt.VesselType, out VesselType parsedVt) && !IsSyncableVesselType(parsedVt))
@@ -3982,6 +4002,8 @@ namespace KSPCoop.Client
             if (origin != null && IsActingAsCoPilotOn(origin.id.ToString())) return;
             TuneVesselRanges(newVessel, true);
             string vid = newVessel.id.ToString();
+            QuarantineVessel(vid);
+            if (origin != null) QuarantineVessel(origin.id.ToString());
             RequestAuthority(vid, true);
             SendVesselProto(newVessel);
         }
@@ -4024,6 +4046,7 @@ namespace KSPCoop.Client
             if (parent != null)
             {
                 string parentVid = parent.id.ToString();
+                QuarantineVessel(parentVid);
                 if (IsActingAsCoPilotOn(parentVid))
                 {
                     OnCoPilotExitedOnEva?.Invoke(parentVid);
@@ -4036,6 +4059,7 @@ namespace KSPCoop.Client
             {
                 TuneVesselRanges(evaV, true);
                 string evaVid = evaV.id.ToString();
+                QuarantineVessel(evaVid);
                 _localEvaVids.Add(evaVid);
                 RequestAuthority(evaVid, true);
                 SendVesselProto(evaV, true);
@@ -4054,6 +4078,7 @@ namespace KSPCoop.Client
             if (evaV != null && evaV.vesselType == VesselType.EVA)
             {
                 string evaVid = evaV.id.ToString();
+                QuarantineVessel(evaVid);
                 if (_localEvaVids.Remove(evaVid) || HasAuthority(evaVid))
                 {
                     _recentlyRemovedUntil[evaVid] = Time.unscaledTime + 6.0f;
@@ -4064,6 +4089,7 @@ namespace KSPCoop.Client
             if (target != null)
             {
                 string targetVid = target.id.ToString();
+                QuarantineVessel(targetVid);
                 _forceProtoSyncVids.Add(targetVid);
                 _pendingProtoSendAt[targetVid] = Time.unscaledTime + 0.05f;
             }
@@ -4222,6 +4248,8 @@ namespace KSPCoop.Client
             string absorbedId = (!string.IsNullOrEmpty(_pendingDockVidA) && _pendingDockVidA != survId)
                 ? _pendingDockVidA
                 : _pendingDockVidB;
+            QuarantineVessel(survId, 1.0f);
+            if (!string.IsNullOrEmpty(absorbedId)) QuarantineVessel(absorbedId, 1.0f);
 
             if (string.IsNullOrEmpty(absorbedId) || absorbedId == survId) return;
             _pendingDockVidA = string.Empty;
@@ -4245,6 +4273,8 @@ namespace KSPCoop.Client
         private void OnVesselsUndocking(Vessel oldV, Vessel newV)
         {
             if (HighLogic.LoadedScene != GameScenes.FLIGHT || !_net.IsConnected) return;
+            if (oldV != null) QuarantineVessel(oldV.id.ToString(), 1.0f);
+            if (newV != null) QuarantineVessel(newV.id.ToString(), 1.0f);
             if (oldV != null && HasAuthority(oldV.id.ToString()))
             {
                 SendVesselProto(oldV);
