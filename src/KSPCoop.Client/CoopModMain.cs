@@ -603,6 +603,7 @@ namespace KSPCoop.Client
             VesselSync?.Update();
             CareerSync?.Update();
             ScienceSync?.Poll();
+            MechJebCompat.Update(VesselSync);
             ResourceSyncManager?.Poll();
 
             // Pending co-pilot board: stay on the current ship until the remote pose is fresh.

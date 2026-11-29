@@ -49,6 +49,43 @@ it will drift.
 For every mod in this table: **treat it as "often works, not validated."** Always have the
 same mod versions installed on every client; KSPCoop does not resolve mod version skew.
 
+### MechJeb 2
+
+MechJeb2 **2.15.4.0** was downloaded from the official MuMech GitHub release and installed
+locally for compatibility work. It is not yet in the verified list.
+
+KSPCoop includes a reflection-based guard: MechJeb is allowed to control only a vessel
+where the local client is the current authority and is not a CoPilot/Observer. On a
+remote-owned vessel MechJeb's control output is deactivated so it cannot fight the
+authority owner. MechJeb windows, settings and autopilot choices remain local. Warp
+requests still have to go through KSPCoop's consensus; MechJeb cannot bypass it. A live
+two-client autopilot run has not been performed yet.
+
+### Visual mods
+
+Visual mods do not carry career/vessel state, so there is nothing for KSPCoop to
+synchronize. Every client must install the same versions and configs; otherwise terrain,
+clouds, lighting and scatter can look different.
+
+Common visual mods reported by the KSP community include:
+
+| Mod | Role |
+| --- | --- |
+| **EVE / EVE Redux** | Clouds, city lights and atmospheric effects |
+| **Scatterer** | Atmospheric scattering and water |
+| **Parallax** | Terrain, rocks and surface scatter |
+| **TUFX** | Post-processing profiles |
+| **Distant Object Enhancement** | Distant object visibility |
+| **Waterfall** | Engine plume effects |
+| **RealPlume / SmokeScreen** | Engine smoke and plume effects |
+| **Spectra / Astronomer's Visual Pack** | Visual config packs |
+| **Planetshine** | Planet lighting on vessels |
+| **TextureReplacer** | Textures, suits and skybox |
+| **Reentry Particle Effect** | Reentry visuals |
+
+This is a popularity-oriented list, not a compatibility guarantee. Static terrain and
+scatter differences are client-side and cannot be fixed by the co-op protocol.
+
 ---
 
 ### Unsupported
