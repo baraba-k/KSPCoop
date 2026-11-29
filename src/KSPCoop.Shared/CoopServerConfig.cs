@@ -41,6 +41,10 @@ namespace KSPCoop.Shared
         public bool RejectNegativeFunds = true;
         public bool LogTraffic = false;
 
+        public bool AutoUpdate = true;
+        public double UpdateCheckHours = 6.0;
+        public string UpdateRepo = "baraba-k/KSPCoop";
+
         public static string DefaultPath()
         {
             return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "KSPCoop.cfg");
@@ -103,6 +107,9 @@ namespace KSPCoop.Shared
                 case "safety.blockstagewhennotowner": c.BlockStageWhenNotOwner = bool.Parse(v); break;
                 case "safety.blockpilothijack": c.BlockPilotHijack = bool.Parse(v); break;
                 case "safety.rejectnegativefunds": c.RejectNegativeFunds = bool.Parse(v); break;
+                case "update.auto": c.AutoUpdate = bool.Parse(v); break;
+                case "update.checkhours": c.UpdateCheckHours = Math.Max(0.1, double.Parse(v, CultureInfo.InvariantCulture)); break;
+                case "update.repo": c.UpdateRepo = v; break;
             }
         }
     }

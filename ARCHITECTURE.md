@@ -1,114 +1,112 @@
-# KSPCoop: Кооперативный мультиплеер для Kerbal Space Program 1 (Career Mode)
+# KSPCoop Architecture
 
-Полнофункциональный мод для Kerbal Space Program 1 (версии 1.10.x - 1.12.5), реализующий полноценный мультиплеер в режиме карьеры для двух и более игроков с выделенным сервером и клиентом на базе Unity/KSP API.
+KSPCoop is split into a KSP client plugin, a shared protocol library, a standalone
+server, and a test executable.
 
----
+## Projects
 
-### Режим работы (Host прямо в игре, как в Minecraft)
-Отдельный консольный сервер **не требуется**:
-1. **Игрок 1 (Хост)** заходит в своё сохранение Карьеры, нажимает **F10**, выбирает вкладку **«Создать сервер»**, указывает IP (по умолчанию `0.0.0.0` для прослушивания всех сетей), **Порт** (по умолчанию `25565`) и **Пароль** (опционально) и нажимает **«Создать сервер (Открыть для сети)»**.
-   - Внутри KSP поднимается встроенный `CoopServer`, автоматически инициализируемый текущей карьерой, временем UTC и кораблями хоста.
-   - Хост автоматически подключается к своему серверу и видит в окне готовые локальные/VPN IP-адреса и порт для передачи другу.
-2. **Игрок 2 (Клиент)** открывает окно **F10** -> **«Подключиться»**, вводит **IP**, **Порт** и (если задан) **Пароль**, после чего нажимает **«Подключиться к серверу»**.
+| Project | Target | Responsibility |
+| --- | --- | --- |
+| `KSPCoop.Shared` | `net472`, `net8.0` | Packet models, serialization, server implementation, career checksum, warp consensus, config parser. |
+| `KSPCoop.Client` | `net472` | KSP plugin, UI, career/vessel/time synchronization, client updater. |
+| `KSPCoop.Server` | `net472`, `net8.0` | Console host, config loading, persistence, server auto-updater. |
+| `KSPCoop.Tests` | `net472` | Protocol, networking, career, warp, authority, and updater tests. |
 
----
+`KSPCoop.Shared` has no reference to KSP or Unity. That is what allows the same
+server code to run on Windows and Linux.
 
-## 1. Архитектура системы
+## Network Model
 
-```
-+-------------------------------------------------------------+
-|        Игрок 1 (KSP Client + Встроенный CoopServer)         |
-|  - Встроенный TCP-сервер (Bind IP, Port, Password)          |
-|  - Авто-инициализация из активного сохранения Карьеры       |
-|  - Локальный клиент хоста (подключён к 127.0.0.1:Port)      |
-+-------------------------------------------------------------+
-                               ^
-                               | TCP (Port + Password Auth)
-                               v
-+-------------------------------------------------------------+
-|                   Игрок 2 (KSP Client)                      |
-|  - Вводит IP, Порт и Пароль (опционально)                   |
-|  - Получает CareerFullSnapshot, все ProtoVessel и ServerUtc |
-+-------------------------------------------------------------+
-```
+The transport is TCP with length-prefixed binary frames. `PacketSerializer`
+defines the packet layout and `PacketType` defines the message set.
 
-### Компоненты проекта:
-1. **`KSPCoop.Shared`** (`net472`):
-   - Модели данных: `CareerStateSnapshot`, `CareerDeltaPacket`, `ContractRecord`, `KerbalRecord`.
-   - Модели управления: `VesselControlInput`, `DiscreteActionPacket`, `CoPilotInputMixer`.
-   - Модели времени и физики: `WarpStatePacket`, `WarpConsensusManager`, `VesselStatePacket`, `VesselProtoPacket`.
-   - Бинарный фрейминг пакетов `PacketSerializer` (длина + тип пакета + полезная нагрузка без тяжелых внешних зависимостей).
+The server is authoritative for:
 
-2. **`KSPCoop.Server`** (`net472`, консольное приложение):
-   - Асинхронный многопоточный TCP-сервер с пулом клиентских сессий.
-   - Хранилище канонического прогресса карьеры с инкрементными ревизиями (`Revision`).
-   - Автоматический контроль контрольных сумм SHA-256 (`ComputeChecksum`) для выявления рассинхронизаций (desync).
-   - Менеджер вселенной кораблей и арбитраж физического авторитета.
+- career revision and reward de-duplication;
+- vessel physics authority;
+- warp votes and the current warp state;
+- persisted world state;
+- launch-site occupancy and remote-vessel removal protection.
 
-3. **`KSPCoop.Client`** (`net472`, плагин KSP для `GameData/KSPCoop/Plugins`):
-   - `CoopModMain`: Главный `MonoBehaviour` (`KSPAddon.Startup.EveryScene`), оверлей интерфейса (горячая клавиша **F10**).
-   - `CareerSyncManager`: Перехватчик игровых событий KSP (`GameEvents.OnFundsChanged`, `OnScienceChanged`, `OnTechnologyResearched`, `Contract.*`, `OnKSCFacilityUpgraded`) и применение удаленных дельт.
-   - `CoPilotInputManager`: Перехват `FlightGlobals.ActiveVessel.OnFlyByWire`, суммирование и нормализация ввода от двух пилотов в реальном времени.
-   - `VesselSyncManager`: Двухуровневая синхронизация кораблей (Keplerian orbital rails для дальних дистанций и Hermite/Lerp интерполяция физического пузыря < 2.5 км).
-   - `TimeSyncManager`: Привязка `Planetarium.GetUniversalTime()` к серверному UTC, перехват `TimeWarp` и отображение интерактивного окна голосования за ускорение времени.
+Clients send snapshots, deltas, vessel state, and authority requests. Remote
+vessel positions are interpolated between state packets, while unloaded vessels
+stay on Keplerian rails.
 
----
+## Career State
 
-## 2. Ключевые механизмы реализации
+The server stores `CareerStateSnapshot` and broadcasts it to new clients.
+Accepted, completed, failed, and cancelled contracts are synchronized, but the
+career checksum deliberately includes only active contracts. Finished contracts
+are archived in `ContractsFinished` without recreating duplicates.
 
-### 2.1. Совместное прохождение карьеры (Career Mode)
-- **Фонды, Наука и Репутация**: Синхронизируются через инкрементные дельты (`CareerDeltaPacket`). При исследовании детали, выполнении контракта или возврате корабля локальный клиент вычисляет дельту и передает на сервер. Сервер проверяет корректность (например, защита от отрицательного баланса), увеличивает `Revision` и рассылает дельту второму игроку.
-- **Дерево технологий**: При исследовании ноды вызывается `GameEvents.OnTechnologyResearched`, передается `techID`. У второго игрока программно вызывается открытие ноды в `ResearchAndDevelopment.Instance`.
-- **Контракты**: Сохраняются и восстанавливаются через нативный формат KSP `ConfigNode`. Любое изменение статуса контракта (взят, выполнен, провален) мгновенно реплицируется.
-- **Здания KSC и Кербалы**: Реплицируются уровни зданий (`UpgradeableFacility`) и статус ростера (`ProtoCrewMember`).
-- **Защита от рассинхрона (Desync Prevention)**: Каждые 30 секунд или после серии транзакций клиент отправляет серверу 16-значный детерминированный хэш состояния карьеры (`ComputeChecksum`). При расхождении хэшей сервер принудительно отправляет полный канонический снимок (`CareerFullSnapshot`).
+## Vessel Authority
 
-### 2.2. Совместное управление одним кораблём (Co-Piloting)
-- Оба игрока могут находиться на одном корабле. Доступны 4 роли:
-  - **Pilot**: Полный доступ ко всем осям, тяге и ступенеразделению (Spacebar).
-  - **Co-Pilot**: Управление тангажом, рысканием, креном, тягой, шасси, тормозами и огнями. Ступенеразделение заблокировано во избежание случайного сброса ступеней.
-  - **Engineer**: Управление группами действий (Action Groups 1-10), трансляцией RCS (X, Y, Z), перекачкой ресурсов, панелями и антеннами.
-  - **Observer**: Режим пассажира/наблюдателя без вмешательства в управление.
-- **Сложение команд (Input Mixing)**:
-  - В методе `CoPilotInputMixer.BlendInputs` аналоговые оси пилота и второго пилота суммируются и ограничиваются в диапазоне `[-1.0; 1.0]`.
-  - Управление тягой: если оба игрока активно двигают газ, вычисляется взвешенное среднее значение; если один держит газ, а второй корректирует крен/тангаж - конфликта не возникает.
+Each vessel has one authority owner. The owner sends physics-bubble state and
+part/proto updates. Other clients treat the vessel as remote and apply
+interpolated state.
 
-### 2.3. Одновременное управление разными кораблями и общая вселенная
-- **Арбитраж физического авторитета (Physics Authority)**: Каждый запущенный корабль имеет владельца (`OwnerPlayerId`). Только владелец рассчитывает локальную физику Unity PhysX и передает кинематику.
-- **Двухуровневая синхронизация**:
-  1. *Орбитальные рельсы (> 2.5 км)*: Передаются Кеплеровы элементы орбиты (SMA, Eccentricity, Inclination, LAN, ArgOfPeriapsis, MeanAnomaly). Второй игрок видит корабль на карте Tracking Station и на орбите без нагрузки на процессор.
-  2. *Физический пузырь (< 2.5 км)*: Передаются координаты относительно небесного тела (`body.position + relPos`), скорость, кватернион ориентации и угловая скорость с частотой 20 Гц. На стороне второго игрока применяется сглаживание Hermite/Lerp, исключающее рывки и "кракенские" взрывы физики.
+Authority is released when the owner leaves flight or switches to another
+vessel. A short local quarantine prevents stale packets from recreating a vessel
+after a decouple, EVA, dock, or undock.
 
-### 2.4. Единое мировое время (UTC) и согласование варпа
-- Сервер является источником точного времени `ServerUtc`.
-- Клиенты плавно корректируют дрифт `Planetarium.GetUniversalTime()` в реальном времени.
-- **Консенсус варпа (Warp Consensus)**:
-  - Любая попытка **ускорить время** перехватывается: KSP не меняет рейт сразу, а отправляет на сервер предложение `WarpVotePropose`.
-  - У второго игрока появляется диалоговое окно и горячие клавиши `[Y] - Согласен` / `[N] - Отклонить`.
-  - Ускорение активируется одновременно на обоих клиентах только при 100% согласии.
-  - **Экстренный сброс**: Замедление или сброс в `1x` (например, при маневре или входе в атмосферу) происходит **мгновенно без голосования** по инициативе любого игрока для обеспечения безопасности полета.
+## Warp
 
-### 2.5. Синхронизация Quicksave / Quickload
-- При нажатии F5 клиент отправляет `QuicksaveInitiate`. Сервер создает атомный снимок текущего UTC, карьеры и всех `ProtoVessel`.
-- При нажатии F9 сервер рассылает `QuickloadExecute`: оба клиента сбрасывают время на сохраненный UTC, перезагружают `flightState.protoVessels` и каноническую карьеру, исключая расщепление временных линий.
+Warp changes are proposals, not local-only changes. The server collects votes
+from authenticated players. On-rails warp is rejected while a vessel is actually
+inside an atmosphere; the client checks altitude against `atmosphereDepth`, not
+the `SUB_ORBITAL` situation. Physics warp remains available where the server
+configuration allows it.
 
----
+## Localization
 
-## 3. Сборка и запуск
+`CoopL10n` contains the dictionaries and typed enum helpers. The client uses the
+current KSP language and falls back to English. Roles, vessel types, scene names,
+and discrete actions are converted through helpers rather than raw enum names.
 
-### Сборка через MSBuild:
-```powershell
-# Сборка сервера
-& "C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\MSBuild\Current\Bin\MSBuild.exe" src\KSPCoop.Server\KSPCoop.Server.csproj /restore /p:Configuration=Release
+## Configuration
 
-# Сборка клиентского мода
-& "C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\MSBuild\Current\Bin\MSBuild.exe" src\KSPCoop.Client\KSPCoop.Client.csproj /restore /p:Configuration=Release
+`config/KSPCoop.cfg` is an INI-like file. Missing keys keep safe defaults. It
+covers server bind/port/password, player limit, sync rates, career rewards, warp
+rules, orbit colors, safety, and server updates.
 
-# Запуск тестов (31/31 тестов пройдены успешно)
-& "src\KSPCoop.Tests\bin\Release\net472\KSPCoop.Tests.exe"
-```
+The embedded host reads the config from the plugin directory. The standalone
+server reads `KSPCoop.cfg` next to the executable, or a path passed with
+`--config`.
 
-### Установка мода в игру:
-Обоим игрокам достаточно скопировать папку `deploy\GameData\KSPCoop` в каталог `Kerbal Space Program\GameData\`.
-Отдельную программу-сервер запускать не нужно: один игрок создаёт сервер прямо в игре (по кнопке **F10** -> **Создать сервер**), а второй подключается по его IP, порту и (опционально) паролю.
-(Опциональный автономный сервер в `deploy\Server\KSPCoop.Server.exe` сохранён только для желающих держать выделенный 24/7 сервер.)
+## Persistence
+
+The server writes `coop_server_state.dat`. The path can be changed in
+`[server] statePath`. Persistent state includes the career snapshot, known
+vessels, authority, and dedupe records.
+
+## Updates
+
+The client checks the latest GitHub release, selects `KSPCoop_Client.zip`, and
+runs a PowerShell helper after KSP exits.
+
+The server checks the latest release and selects either
+`KSPCoop_Server_Windows.zip` or `KSPCoop_Server_Linux.zip`. It downloads and
+stages the archive, then starts a platform-specific helper that waits for the
+old process to exit, copies the new files, preserves the live config and state,
+and restarts the server.
+
+## Build and Release
+
+Windows client and server are built with MSBuild against .NET Framework 4.7.2.
+The Linux server is published with the .NET 8 SDK as a self-contained
+`linux-x64` single-file executable.
+
+`deploy.ps1` produces three release assets:
+
+- `KSPCoop_Client.zip`
+- `KSPCoop_Server_Windows.zip`
+- `KSPCoop_Server_Linux.zip`
+
+The Linux archive includes `start-server.sh`, which restores the executable bit
+after extraction.
+
+## Tests
+
+`KSPCoop.Tests.exe` covers packet framing, server/client handshakes, career
+checksum parity, reward de-duplication, warp consensus, authority release,
+persistence, DLC mismatch handling, and updater asset selection.

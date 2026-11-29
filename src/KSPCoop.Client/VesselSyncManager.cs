@@ -270,7 +270,7 @@ namespace KSPCoop.Client
             {
                 // A Co-Pilot must not create a second copy of the same experiment report.
                 RemoveScienceDataLocally(origin, data);
-                ScreenMessages.PostScreenMessage("[Co-op] Научные данные собирает основной пилот.", 3f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_SCIENCE_MAIN_PILOT"), 3f, ScreenMessageStyle.UPPER_CENTER);
                 return;
             }
             _pendingProtoSendAt[vid] = Time.unscaledTime + 0.1f;
@@ -4560,7 +4560,7 @@ namespace KSPCoop.Client
             ForgetLocalVessel(vid);
             if (!_recoveredVids.Add(vid))
             {
-                ScreenMessages.PostScreenMessage("[Co-op] Этот корабль уже был возвращён.", 4f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_ALREADY_RECOVERED"), 4f, ScreenMessageStyle.UPPER_CENTER);
                 return;
             }
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using KSPCoop.Shared;
 
 namespace KSPCoop.Client
 {
@@ -7,7 +8,7 @@ namespace KSPCoop.Client
     /// Multi-language localization provider supporting all official KSP languages.
     /// Detects KSP.Localization.Localizer.CurrentLanguage or falls back to English.
     /// </summary>
-    public static class CoopL10n
+    public static partial class CoopL10n
     {
         private static readonly Dictionary<string, Dictionary<string, string>> Translations = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
 
@@ -74,6 +75,76 @@ namespace KSPCoop.Client
             catch
             {
                 return template;
+            }
+        }
+
+        public static string RoleName(CoPilotRole role)
+        {
+            switch (role)
+            {
+                case CoPilotRole.Pilot: return Tr("ROLE_PILOT");
+                case CoPilotRole.CoPilot: return Tr("ROLE_COPILOT");
+                case CoPilotRole.Engineer: return Tr("ROLE_ENGINEER");
+                case CoPilotRole.Observer: return Tr("ROLE_OBSERVER");
+                default: return role.ToString();
+            }
+        }
+
+        public static string ActionName(DiscreteVesselAction action)
+        {
+            switch (action)
+            {
+                case DiscreteVesselAction.Stage: return Tr("ACTION_STAGE");
+                case DiscreteVesselAction.ToggleSAS: return Tr("ACTION_TOGGLE_SAS");
+                case DiscreteVesselAction.ToggleRCS: return Tr("ACTION_TOGGLE_RCS");
+                case DiscreteVesselAction.ToggleGear: return Tr("ACTION_TOGGLE_GEAR");
+                case DiscreteVesselAction.ToggleLights: return Tr("ACTION_TOGGLE_LIGHTS");
+                case DiscreteVesselAction.ToggleBrakes: return Tr("ACTION_TOGGLE_BRAKES");
+                case DiscreteVesselAction.ActionGroup: return Tr("ACTION_GROUP");
+                case DiscreteVesselAction.SetSASMode: return Tr("ACTION_SET_SAS_MODE");
+                default: return action.ToString();
+            }
+        }
+
+        public static string VesselTypeName(VesselType type)
+        {
+            switch (type)
+            {
+                case VesselType.Debris: return Tr("VESSEL_DEBRIS");
+                case VesselType.SpaceObject: return Tr("VESSEL_SPACEOBJECT");
+                case VesselType.Probe: return Tr("VESSEL_PROBE");
+                case VesselType.Relay: return Tr("VESSEL_RELAY");
+                case VesselType.Rover: return Tr("VESSEL_ROVER");
+                case VesselType.Lander: return Tr("VESSEL_LANDER");
+                case VesselType.Ship: return Tr("VESSEL_SHIP");
+                case VesselType.Plane: return Tr("VESSEL_PLANE");
+                case VesselType.Station: return Tr("VESSEL_STATION");
+                case VesselType.Base: return Tr("VESSEL_BASE");
+                case VesselType.EVA: return Tr("VESSEL_EVA");
+                case VesselType.Flag: return Tr("VESSEL_FLAG");
+                case VesselType.DeployedScienceController: return Tr("VESSEL_DEPLOYED_SCIENCE");
+                case VesselType.DeployedSciencePart: return Tr("VESSEL_DEPLOYED_SCIENCE_PART");
+                case VesselType.DroppedPart: return Tr("VESSEL_DROPPED_PART");
+                case VesselType.DeployedGroundPart: return Tr("VESSEL_DEPLOYED_GROUND_PART");
+                default: return Tr("VESSEL_UNKNOWN");
+            }
+        }
+
+        public static string SceneName(string scene)
+        {
+            if (string.IsNullOrEmpty(scene)) return Tr("SCENE_UNKNOWN");
+            switch (scene.Trim().ToLowerInvariant())
+            {
+                case "flight": return Tr("SCENE_FLIGHT");
+                case "spacecenter": return Tr("SCENE_SPACECENTER");
+                case "trackstation": return Tr("SCENE_TRACKSTATION");
+                case "editor":
+                case "vab":
+                case "sph": return Tr("SCENE_EDITOR");
+                case "mainmenu": return Tr("SCENE_MAINMENU");
+                case "loading":
+                case "loadingbuffer": return Tr("SCENE_LOADING");
+                default: return Tr("SCENE_UNKNOWN");
             }
         }
 
@@ -969,6 +1040,7 @@ namespace KSPCoop.Client
             Add(l, "MSG_CAREER_SENT", "[Co-op] Captura de carreira local enviada.");
 
             InitExtraTranslations();
+            InitFullTranslations();
         }
 
         private static void InitExtraTranslations()

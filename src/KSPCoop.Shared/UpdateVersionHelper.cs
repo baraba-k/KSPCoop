@@ -10,6 +10,9 @@ namespace KSPCoop.Shared
     {
         public const string DefaultGitHubRepo = "baraba-k/KSPCoop";
         public const string ReleaseAssetName = "KSPCoop_Release.zip";
+        public const string ClientAssetName = "KSPCoop_Client.zip";
+        public const string ServerWindowsAssetName = "KSPCoop_Server_Windows.zip";
+        public const string ServerLinuxAssetName = "KSPCoop_Server_Linux.zip";
 
         private static readonly Regex TagNameRegex = new Regex(
             "\"tag_name\"\\s*:\\s*\"([^\"]+)\"",
@@ -98,10 +101,15 @@ namespace KSPCoop.Shared
         /// </summary>
         public static bool ParseGitHubLatestReleaseJson(string json, out string tagName, out string zipDownloadUrl)
         {
+            return ParseGitHubLatestReleaseJson(json, ReleaseAssetName, out tagName, out zipDownloadUrl);
+        }
+
+        public static bool ParseGitHubLatestReleaseJson(string json, string assetName, out string tagName, out string zipDownloadUrl)
+        {
             tagName = string.Empty;
             zipDownloadUrl = string.Empty;
 
-            if (string.IsNullOrEmpty(json))
+            if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(assetName))
             {
                 return false;
             }
@@ -114,7 +122,8 @@ namespace KSPCoop.Shared
 
             tagName = tagMatch.Groups[1].Value.Trim();
 
-            Match urlMatch = AssetUrlRegex.Match(json);
+            string pattern = "\"browser_download_url\"\\s*:\\s*\"([^\"]*" + Regex.Escape(assetName) + ")\"";
+            Match urlMatch = Regex.Match(json, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if (urlMatch.Success)
             {
                 zipDownloadUrl = urlMatch.Groups[1].Value.Trim();

@@ -52,7 +52,28 @@ namespace KSPCoop.Server
 
             Console.WriteLine($"KSPCoop server started on {bindIp}:{server.BoundPort}. Config: {configPath}");
             Console.WriteLine("Press ENTER to stop the KSPCoop Career Server...");
-            Console.ReadLine();
+
+            var updater = new ServerUpdater(
+                cfg.UpdateRepo,
+                cfg.AutoUpdate,
+                cfg.UpdateCheckHours,
+                Path.GetFullPath(configPath),
+                server.PersistenceFilePath,
+                args,
+                () => { try { server.Stop(); } catch { } },
+                Console.WriteLine);
+            updater.Start();
+
+            var stopEvent = new System.Threading.ManualResetEventSlim(false);
+            Console.CancelKeyPress += (s, e) =>
+            {
+                e.Cancel = true;
+                stopEvent.Set();
+            };
+            if (Console.IsInputRedirected)
+                stopEvent.Wait();
+            else
+                Console.ReadLine();
             server.Stop();
         }
     }

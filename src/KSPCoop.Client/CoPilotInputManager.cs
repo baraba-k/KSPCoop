@@ -147,7 +147,7 @@ namespace KSPCoop.Client
             else
             {
                 v.ActionGroups.SetGroup(grp, observedState);
-                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_ACTION_BLOCKED", action, _localRole), 2.5f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_ACTION_BLOCKED", CoopL10n.ActionName(action), CoopL10n.RoleName(_localRole)), 2.5f, ScreenMessageStyle.UPPER_CENTER);
             }
         }
 
@@ -393,7 +393,7 @@ namespace KSPCoop.Client
                 _localRole = role;
                 if (role == CoPilotRole.Pilot || role == CoPilotRole.CoPilot)
                     RemoveCoPilotLocks();
-                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_ROLE_ASSIGNED", role), 3f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_ROLE_ASSIGNED", CoopL10n.RoleName(role)), 3f, ScreenMessageStyle.UPPER_CENTER);
             }
             else
             {
@@ -421,7 +421,7 @@ namespace KSPCoop.Client
 
             if (!CoPilotInputMixer.CanPerformAction(_localRole, action))
             {
-                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_ACTION_BLOCKED", action, _localRole), 2.5f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_ACTION_BLOCKED", CoopL10n.ActionName(action), CoopL10n.RoleName(_localRole)), 2.5f, ScreenMessageStyle.UPPER_CENTER);
                 return;
             }
 

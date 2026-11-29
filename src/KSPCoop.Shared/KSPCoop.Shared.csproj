@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net472</TargetFramework>
+    <TargetFrameworks>net472;net8.0</TargetFrameworks>
     <AssemblyName>KSPCoop.Shared</AssemblyName>
     <RootNamespace>KSPCoop.Shared</RootNamespace>
     <LangVersion>latest</LangVersion>

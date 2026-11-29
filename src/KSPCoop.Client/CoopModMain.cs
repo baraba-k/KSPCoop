@@ -250,7 +250,7 @@ namespace KSPCoop.Client
                 if (role == CoPilotRole.Observer)
                     ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_JOINED_OBSERVER"), 4f, ScreenMessageStyle.UPPER_CENTER);
                 else
-                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_ROLE_ASSIGNED", role), 3f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_ROLE_ASSIGNED", CoopL10n.RoleName(role)), 3f, ScreenMessageStyle.UPPER_CENTER);
             };
             VesselSync.OnLocalPilotReady = () =>
             {
@@ -297,7 +297,7 @@ namespace KSPCoop.Client
             Net.OnConnectError += err =>
             {
                 _statusMessage = err;
-                ScreenMessages.PostScreenMessage($"[Co-op] {err}", 5f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_CONNECT_ERROR", err), 5f, ScreenMessageStyle.UPPER_CENTER);
             };
             Net.OnDisconnected += reason =>
             {
@@ -807,7 +807,7 @@ namespace KSPCoop.Client
 
             if (!int.TryParse(_hostPort, out int port) || port < 1 || port > 65535)
             {
-                _statusMessage = CoopL10n.Tr("STATUS_PREFIX", "Invalid port (1-65535)");
+                        _statusMessage = CoopL10n.Tr("STATUS_INVALID_PORT");
                 return;
             }
 
@@ -968,7 +968,7 @@ namespace KSPCoop.Client
                     {
                         string alert = br.ReadString();
                         if (IsInCareerScene())
-                            ScreenMessages.PostScreenMessage($"[Co-op WARNING] {alert}", 4f, ScreenMessageStyle.UPPER_CENTER);
+                            ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_DESYNC_ALERT"), 4f, ScreenMessageStyle.UPPER_CENTER);
                     }
                     break;
 
@@ -1090,9 +1090,10 @@ namespace KSPCoop.Client
                     using (var ms = new MemoryStream(pkt.Payload))
                     using (var br = new BinaryReader(ms, System.Text.Encoding.UTF8))
                     {
-                        string reason = br.ReadString();
-                        _statusMessage = CoopL10n.Tr("STATUS_SERVER_STOPPED_REASON", reason);
-                        ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_SERVER_STOPPED_RETURN", reason), 5f, ScreenMessageStyle.UPPER_CENTER);
+                        br.ReadString();
+                        string reason = CoopL10n.Tr("MSG_SERVER_SHUTDOWN");
+                        _statusMessage = reason;
+                        ScreenMessages.PostScreenMessage(reason, 5f, ScreenMessageStyle.UPPER_CENTER);
                     }
                     if (Net != null && Net.IsConnected)
                     {
@@ -1327,7 +1328,7 @@ namespace KSPCoop.Client
             for (int i = 0; i < _players.Count; i++)
             {
                 var p = _players[i];
-                GUILayout.Label($"  • {p.PlayerName} [{p.SceneName}]");
+                GUILayout.Label($"  • {p.PlayerName} [{CoopL10n.SceneName(p.SceneName)}]");
             }
         }
 
@@ -1401,12 +1402,12 @@ namespace KSPCoop.Client
                     }
                     catch (Exception ex)
                     {
-                        _statusMessage = $"Error: {ex.Message}";
+                        _statusMessage = CoopL10n.Tr("STATUS_ERROR_GENERIC", ex.Message);
                     }
                 }
                 else
                 {
-                    _statusMessage = "Invalid port (1-65535)";
+                    _statusMessage = CoopL10n.Tr("STATUS_INVALID_PORT");
                 }
             }
             GUI.enabled = true;
@@ -1509,7 +1510,7 @@ namespace KSPCoop.Client
                             FlightCamera.fetch.SetTargetVessel(v);
                     }
                     catch { }
-                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_BOARDED_VESSEL", v.vesselName, role), 4f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_BOARDED_VESSEL", v.vesselName, CoopL10n.RoleName(role)), 4f, ScreenMessageStyle.UPPER_CENTER);
                     return;
                 }
             }
@@ -1636,7 +1637,7 @@ namespace KSPCoop.Client
                     if (vid == lastOwnedId) continue;
                     hasMyVessel = true;
                     shown++;
-                    if (GUILayout.Button($"{v.vesselName} ({v.vesselType})"))
+                    if (GUILayout.Button($"{v.vesselName} ({CoopL10n.VesselTypeName(v.vesselType)})"))
                         SwitchToVesselAsCoPilot(vid, CoPilotRole.Pilot);
                 }
             }
@@ -1651,7 +1652,7 @@ namespace KSPCoop.Client
                 bool isAuth = VesselSync.HasAuthority(v.id.ToString());
 
                 GUILayout.Label(CoopL10n.Tr("CURRENT_ACTIVE_VESSEL", v.vesselName));
-                GUILayout.Label(CoopL10n.Tr("YOUR_ROLE", CoPilotInput.LocalRole));
+                GUILayout.Label(CoopL10n.Tr("YOUR_ROLE", CoopL10n.RoleName(CoPilotInput.LocalRole)));
                 GUILayout.Label(isAuth ? CoopL10n.Tr("MODE_MAIN_PILOT") : CoopL10n.Tr("MODE_CREW_MEMBER"));
                 GUILayout.Space(5);
 
@@ -1687,8 +1688,8 @@ namespace KSPCoop.Client
             for (int i = 0; i < _players.Count; i++)
             {
                 PlayerInfo p = _players[i];
-                string vesselDesc = string.IsNullOrEmpty(p.ActiveVesselName) ? "-" : $"{p.ActiveVesselName} ({p.RoleInActiveVessel})";
-                GUILayout.Label($"• <b>{p.PlayerName}</b> (ID {p.PlayerId}) | {p.SceneName} | {vesselDesc}");
+                string vesselDesc = string.IsNullOrEmpty(p.ActiveVesselName) ? "-" : $"{p.ActiveVesselName} ({CoopL10n.RoleName(p.RoleInActiveVessel)})";
+                GUILayout.Label($"• <b>{p.PlayerName}</b> (ID {p.PlayerId}) | {CoopL10n.SceneName(p.SceneName)} | {vesselDesc}");
 
                 if (p.PlayerId != Net.LocalPlayerId && !string.IsNullOrEmpty(p.ActiveVesselId))
                 {

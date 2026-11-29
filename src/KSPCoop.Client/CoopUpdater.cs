@@ -16,7 +16,7 @@ namespace KSPCoop.Client
     /// </summary>
     public class CoopUpdater
     {
-        public const string CurrentVersion = "1.0.41";
+        public const string CurrentVersion = "1.0.42";
 
         public string RepoSlug { get; set; } = UpdateVersionHelper.DefaultGitHubRepo;
 
@@ -71,7 +71,7 @@ namespace KSPCoop.Client
                         json = reader.ReadToEnd();
                     }
 
-                    if (UpdateVersionHelper.ParseGitHubLatestReleaseJson(json, out string tagName, out string assetUrl))
+                    if (UpdateVersionHelper.ParseGitHubLatestReleaseJson(json, UpdateVersionHelper.ClientAssetName, out string tagName, out string assetUrl))
                     {
                         LatestVersion = tagName;
                         DownloadUrl = assetUrl;
@@ -142,7 +142,7 @@ namespace KSPCoop.Client
             string url = DownloadUrl;
             string kspRoot = KSPUtil.ApplicationRootPath.TrimEnd('\\', '/');
             string updateDir = Path.Combine(kspRoot, "GameData", "KSPCoop", "Update");
-            string zipPath = Path.Combine(updateDir, UpdateVersionHelper.ReleaseAssetName);
+            string zipPath = Path.Combine(updateDir, UpdateVersionHelper.ClientAssetName);
             string extractDir = Path.Combine(updateDir, "extracted");
             string assemblyDir = Path.GetDirectoryName(typeof(CoopUpdater).Assembly.Location);
             string pluginsDir = !string.IsNullOrEmpty(assemblyDir)

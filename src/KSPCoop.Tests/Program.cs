@@ -972,6 +972,12 @@ namespace KSPCoop.Tests
             string sampleJson = "{\"tag_name\":\"v1.0.2\",\"assets\":[{\"name\":\"KSPCoop_Release.zip\",\"browser_download_url\":\"https://github.com/baraba-k/KSPCoop/releases/download/v1.0.2/KSPCoop_Release.zip\"}]}";
             bool parsed = UpdateVersionHelper.ParseGitHubLatestReleaseJson(sampleJson, out string tag, out string url);
             Assert(parsed && tag == "v1.0.2" && url.EndsWith("KSPCoop_Release.zip"), "GitHub Release JSON parsed cleanly");
+
+            string splitJson = "{\"tag_name\":\"v1.0.3\",\"assets\":[{\"name\":\"KSPCoop_Client.zip\",\"browser_download_url\":\"https://github.com/baraba-k/KSPCoop/releases/download/v1.0.3/KSPCoop_Client.zip\"},{\"name\":\"KSPCoop_Server_Windows.zip\",\"browser_download_url\":\"https://github.com/baraba-k/KSPCoop/releases/download/v1.0.3/KSPCoop_Server_Windows.zip\"},{\"name\":\"KSPCoop_Server_Linux.zip\",\"browser_download_url\":\"https://github.com/baraba-k/KSPCoop/releases/download/v1.0.3/KSPCoop_Server_Linux.zip\"}]}";
+            bool clientParsed = UpdateVersionHelper.ParseGitHubLatestReleaseJson(splitJson, UpdateVersionHelper.ClientAssetName, out _, out string clientUrl);
+            bool serverParsed = UpdateVersionHelper.ParseGitHubLatestReleaseJson(splitJson, UpdateVersionHelper.ServerLinuxAssetName, out _, out string serverUrl);
+            Assert(clientParsed && clientUrl.EndsWith("KSPCoop_Client.zip"), "Client asset selected from split release");
+            Assert(serverParsed && serverUrl.EndsWith("KSPCoop_Server_Linux.zip"), "Linux server asset selected from split release");
         }
 
         private static void TestSceneAuthorityReleaseAndStaleStateReject()

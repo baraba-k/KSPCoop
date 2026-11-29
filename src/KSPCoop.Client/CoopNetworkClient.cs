@@ -233,7 +233,7 @@ namespace KSPCoop.Client
                 if (_connected && myGen == Volatile.Read(ref _connectionGen))
                 {
                     _connected = false;
-                    _disconnectQueue.Enqueue("Connection closed by server.");
+                    _disconnectQueue.Enqueue(CoopL10n.Tr("MSG_CONNECTION_CLOSED"));
                 }
             }
         }

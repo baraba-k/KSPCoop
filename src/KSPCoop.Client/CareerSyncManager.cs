@@ -537,7 +537,7 @@ namespace KSPCoop.Client
                 }
 
                 ScreenMessages.PostScreenMessage(
-                    $"[Co-op] Career synced (Rev {_currentRevision}: {snap.Funds:N0} Funds, {snap.Science:N1} Sci)",
+                    CoopL10n.Tr("MSG_CAREER_SYNCED", _currentRevision, snap.Funds, snap.Science),
                     3f, ScreenMessageStyle.UPPER_CENTER);
             }
             finally
@@ -585,7 +585,7 @@ namespace KSPCoop.Client
                         if (!string.IsNullOrEmpty(delta.StringKey))
                         {
                             UnlockTechLocally(delta.StringKey);
-                            ScreenMessages.PostScreenMessage($"[Co-op] Partner unlocked tech: {delta.StringKey}", 4f, ScreenMessageStyle.UPPER_CENTER);
+                            ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_PARTNER_TECH", delta.StringKey), 4f, ScreenMessageStyle.UPPER_CENTER);
                         }
                         break;
 
@@ -593,7 +593,7 @@ namespace KSPCoop.Client
                         if (!string.IsNullOrEmpty(delta.StringKey))
                         {
                             ApplyFacilityLevelLocally(delta.StringKey, (float)delta.NumericDelta);
-                            ScreenMessages.PostScreenMessage($"[Co-op] Facility upgraded: {delta.StringKey}", 3.5f, ScreenMessageStyle.UPPER_CENTER);
+                            ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_FACILITY_UPGRADED", delta.StringKey), 3.5f, ScreenMessageStyle.UPPER_CENTER);
                         }
                         break;
 
@@ -920,7 +920,7 @@ namespace KSPCoop.Client
                 }
                 if (changed)
                 {
-                    ScreenMessages.PostScreenMessage("[Co-op] Выбранный кербонавт уже в полёте с другим игроком.", 4f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_KERBAL_IN_FLIGHT"), 4f, ScreenMessageStyle.UPPER_CENTER);
                     // Rebuild the dialog lists directly. Refresh() is protected in KSP, and
                     // updateUI=false used to leave the UI showing the removed kerbal.
                     dialog.RefreshCrewLists(manifest, true, true);
