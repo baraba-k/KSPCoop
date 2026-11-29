@@ -24,9 +24,15 @@ namespace KSPCoop.Client
         private readonly Dictionary<string, float> _pendingFacilityLevels = new Dictionary<string, float>();
         private readonly HashSet<string> _lastTrackedTechs = new HashSet<string>();
         private readonly Dictionary<string, string> _lastTrackedContractStates = new Dictionary<string, string>();
+        private readonly Dictionary<string, string> _lastTrackedContractNodes = new Dictionary<string, string>();
+        private float _nextContractProgressCheckAt;
         private bool _contractArchiveFlushPending;
         private static MethodInfo _updateContractsMethod;
         private static bool _updateContractsMethodSearched;
+        private static readonly MethodInfo _parameterSetComplete = typeof(ContractParameter).GetMethod(
+            "SetComplete", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        private static readonly MethodInfo _parameterSetFailed = typeof(ContractParameter).GetMethod(
+            "SetFailed", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         private string _lastTrackedKerbalHash = string.Empty;
         private readonly HashSet<string> _completedMilestones = new HashSet<string>();
         private bool _editorCrewSanitizePending;
@@ -135,6 +141,14 @@ namespace KSPCoop.Client
         public void Update()
         {
             if (_contractArchiveFlushPending) FlushCompletedContracts();
+
+            if (!_applyingRemote && !_isSceneTransitioning && _net.IsConnected &&
+                Time.unscaledTime >= _nextContractProgressCheckAt)
+            {
+                _nextContractProgressCheckAt = Time.unscaledTime + 1f;
+                BroadcastContractProgress();
+            }
+
             if (!_editorCrewSanitizePending) return;
             if (HighLogic.LoadedSceneIsEditor == false)
             {
@@ -155,6 +169,8 @@ namespace KSPCoop.Client
             _lastTrackedFacilities.Clear();
             _lastTrackedTechs.Clear();
             _lastTrackedContractStates.Clear();
+            _lastTrackedContractNodes.Clear();
+            _nextContractProgressCheckAt = 0f;
             _contractArchiveFlushPending = false;
             _completedMilestones.Clear();
             _lastTrackedKerbalHash = string.Empty;
@@ -195,12 +211,20 @@ namespace KSPCoop.Client
                 _lastTrackedTechs.Add(tId);
 
             _lastTrackedContractStates.Clear();
+            _lastTrackedContractNodes.Clear();
             if (ContractSystem.Instance?.Contracts != null)
             {
                 foreach (Contract c in ContractSystem.Instance.Contracts)
                 {
-                    if (c != null)
-                        _lastTrackedContractStates[c.ContractGuid.ToString()] = c.ContractState.ToString();
+                    if (c == null) continue;
+                    string cid = c.ContractGuid.ToString();
+                    _lastTrackedContractStates[cid] = c.ContractState.ToString();
+                    if (c.ContractState == Contract.State.Active)
+                    {
+                        var node = new ConfigNode("CONTRACT");
+                        c.Save(node);
+                        _lastTrackedContractNodes[cid] = node.ToString();
+                    }
                 }
             }
 
@@ -597,6 +621,10 @@ namespace KSPCoop.Client
                         }
                         break;
 
+                    case CareerDeltaType.ContractProgress:
+                        ApplyContractProgressLocally(delta.StringKey, delta.StringPayload);
+                        break;
+
                     case CareerDeltaType.ContractAccepted:
                     case CareerDeltaType.ContractCompleted:
                     case CareerDeltaType.ContractFailedOrCancelled:
@@ -610,7 +638,13 @@ namespace KSPCoop.Client
                             SerializedNode = delta.StringPayload
                         });
                         if (!string.IsNullOrEmpty(delta.StringKey))
+                        {
                             _lastTrackedContractStates[delta.StringKey] = newSt;
+                            if (newSt == "Active" && !string.IsNullOrEmpty(delta.StringPayload))
+                                _lastTrackedContractNodes[delta.StringKey] = delta.StringPayload;
+                            else
+                                _lastTrackedContractNodes.Remove(delta.StringKey);
+                        }
                         break;
 
                     case CareerDeltaType.Milestone:
@@ -776,8 +810,15 @@ namespace KSPCoop.Client
 
             if (existing != null)
             {
-                if (cr.State == "Active" && existing.ContractState == Contract.State.Offered)
-                    existing.Accept();
+                if (cr.State == "Active")
+                {
+                    if (existing.ContractState == Contract.State.Offered)
+                        existing.Accept();
+                    if (existing.ContractState == Contract.State.Active)
+                        ApplyContractParameterStates(existing, cr.SerializedNode);
+                    if (existing.IsFinished())
+                        _contractArchiveFlushPending = true;
+                }
                 else if (cr.State == "Completed")
                 {
                     if (existing.ContractState == Contract.State.Offered)
@@ -814,6 +855,63 @@ namespace KSPCoop.Client
                     Debug.LogWarning($"[KSPCoop] Failed to reconstruct remote contract {cr.ContractId}: {ex.Message}");
                 }
             }
+        }
+
+        private void ApplyContractProgressLocally(string contractId, string serializedNode)
+        {
+            if (string.IsNullOrEmpty(contractId)) return;
+            ApplyContractRecordLocally(new ContractRecord
+            {
+                ContractId = contractId,
+                State = "Active",
+                SerializedNode = serializedNode
+            });
+            _lastTrackedContractStates[contractId] = "Active";
+            if (!string.IsNullOrEmpty(serializedNode))
+                _lastTrackedContractNodes[contractId] = serializedNode;
+        }
+
+        private static void ApplyContractParameterStates(Contract contract, string serializedNode)
+        {
+            if (contract == null || string.IsNullOrEmpty(serializedNode)) return;
+            try
+            {
+                ConfigNode parsed = ConfigNode.Parse(serializedNode);
+                ConfigNode contractNode = parsed?.GetNode("CONTRACT") ?? parsed;
+                if (contractNode == null) return;
+                ConfigNode[] parameters = contractNode.GetNodes("PARAM");
+                for (int i = 0; i < parameters.Length && i < contract.ParameterCount; i++)
+                    ApplyContractParameterNode(contract.GetParameter(i), parameters[i]);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[KSPCoop] Failed to apply contract progress {contract.ContractGuid}: {ex.Message}");
+            }
+        }
+
+        private static void ApplyContractParameterNode(ContractParameter parameter, ConfigNode node)
+        {
+            if (parameter == null || node == null) return;
+
+            if (Enum.TryParse(node.GetValue("state"), out ParameterState state))
+            {
+                if (state == ParameterState.Complete && parameter.State != ParameterState.Complete &&
+                    parameter.State != ParameterState.Failed)
+                {
+                    try { _parameterSetComplete?.Invoke(parameter, null); } catch { }
+                }
+                else if (state == ParameterState.Failed && parameter.State == ParameterState.Incomplete)
+                {
+                    try { _parameterSetFailed?.Invoke(parameter, null); } catch { }
+                }
+            }
+
+            if (node.HasValue("enabled") && bool.TryParse(node.GetValue("enabled"), out bool enabled))
+                parameter.Enabled = enabled;
+
+            ConfigNode[] children = node.GetNodes("PARAM");
+            for (int i = 0; i < children.Length && i < parameter.ParameterCount; i++)
+                ApplyContractParameterNode(parameter.GetParameter(i), children[i]);
         }
 
         private void ApplyKerbalRosterLocally(List<KerbalRecord> remoteKerbals)
@@ -1093,13 +1191,45 @@ namespace KSPCoop.Client
             if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected || c == null) return;
             var node = new ConfigNode("CONTRACT");
             c.Save(node);
+            string cid = c.ContractGuid.ToString();
+            string nodeText = node.ToString();
+            if (type == CareerDeltaType.ContractAccepted)
+                _lastTrackedContractNodes[cid] = nodeText;
+            else
+                _lastTrackedContractNodes.Remove(cid);
+
             _net.Send(PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
             {
                 BaseRevision = _currentRevision,
                 DeltaType = type,
-                StringKey = c.ContractGuid.ToString(),
-                StringPayload = node.ToString()
+                StringKey = cid,
+                StringPayload = nodeText
             }));
+        }
+
+        private void BroadcastContractProgress()
+        {
+            if (ContractSystem.Instance?.Contracts == null) return;
+            foreach (Contract c in ContractSystem.Instance.Contracts)
+            {
+                if (c == null || c.ContractState != Contract.State.Active) continue;
+                string cid = c.ContractGuid.ToString();
+                var node = new ConfigNode("CONTRACT");
+                c.Save(node);
+                string nodeText = node.ToString();
+                if (_lastTrackedContractNodes.TryGetValue(cid, out string previous) &&
+                    string.Equals(previous, nodeText, StringComparison.Ordinal))
+                    continue;
+
+                _lastTrackedContractNodes[cid] = nodeText;
+                _net.Send(PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
+                {
+                    BaseRevision = _currentRevision,
+                    DeltaType = CareerDeltaType.ContractProgress,
+                    StringKey = cid,
+                    StringPayload = nodeText
+                }));
+            }
         }
 
         private void OnFacilityUpgraded(Upgradeables.UpgradeableFacility facility, int level)

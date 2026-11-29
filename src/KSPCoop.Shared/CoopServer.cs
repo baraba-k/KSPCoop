@@ -941,6 +941,7 @@ namespace KSPCoop.Shared
                     case CareerDeltaType.ContractAccepted:
                     case CareerDeltaType.ContractCompleted:
                     case CareerDeltaType.ContractFailedOrCancelled:
+                    case CareerDeltaType.ContractProgress:
                         if (!UpdateContractRecord(delta))
                             return;
                         break;
@@ -973,9 +974,11 @@ namespace KSPCoop.Shared
 
         private bool UpdateContractRecord(CareerDeltaPacket delta)
         {
+            if (string.IsNullOrEmpty(delta.StringKey)) return false;
             var existing = Career.Contracts.Find(c => c.ContractId == delta.StringKey);
             string newState = delta.DeltaType == CareerDeltaType.ContractAccepted ? "Active"
                 : delta.DeltaType == CareerDeltaType.ContractCompleted ? "Completed"
+                : delta.DeltaType == CareerDeltaType.ContractProgress ? "Active"
                 : "Failed";
 
             if (existing == null)
@@ -989,18 +992,30 @@ namespace KSPCoop.Shared
                 });
                 return true;
             }
-            else
+
+            if (delta.DeltaType == CareerDeltaType.ContractProgress)
             {
-                if (existing.State == "Completed" && newState == "Completed")
-                {
-                    // Idempotent: block duplicate contract completion
-                    return false;
-                }
-                existing.State = newState;
+                if (existing.State != "Active") return false;
                 if (!string.IsNullOrEmpty(delta.StringPayload))
                     existing.SerializedNode = delta.StringPayload;
                 return true;
             }
+
+            if (existing.State == "Completed" && newState == "Completed")
+            {
+                // Idempotent: block duplicate contract completion
+                return false;
+            }
+            if (existing.State == "Completed" || existing.State == "Failed" || existing.State == "Cancelled")
+            {
+                // A late acceptance/progress packet must not reopen a finished contract.
+                return false;
+            }
+
+            existing.State = newState;
+            if (!string.IsNullOrEmpty(delta.StringPayload))
+                existing.SerializedNode = delta.StringPayload;
+            return true;
         }
 
         private void HandleCareerChecksum(ClientSession session, byte[] payload)

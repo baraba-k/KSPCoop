@@ -41,6 +41,7 @@ namespace KSPCoop.Tests
             TestPacketFramingAndSerialization();
             TestVesselStateGeodeticAndShutdown();
             TestChatPingAndBodyNameSerialization();
+            TestContractProgressDeltaSerialization();
             TestServerClientEndToEnd();
             TestEmbeddedHostPasswordAndSeed();
             TestAtmosphericWarpLockAndSceneProtoSync();
@@ -302,6 +303,28 @@ namespace KSPCoop.Tests
                 NetPacket pkt = PacketSerializer.ReadFramedPacket(ms);
                 VesselProtoPacket unpacked = PacketSerializer.DeserializeVesselProto(pkt.Payload);
                 Assert(unpacked.BodyName == "Jool" && unpacked.ProtoNodeText == "VESSEL {}", "VesselProto BodyName Roundtrip");
+            }
+        }
+
+        private static void TestContractProgressDeltaSerialization()
+        {
+            Console.WriteLine("\n--- Testing Contract Progress Delta Serialization ---");
+            string node = "CONTRACT\n{\n\tguid = 11111111-1111-1111-1111-111111111111\n\tstate = Active\n\tPARAM\n\t{\n\t\tname = ReachAltitude\n\t\tstate = Complete\n\t}\n}";
+            byte[] framed = PacketSerializer.SerializeCareerDelta(new CareerDeltaPacket
+            {
+                BaseRevision = 7,
+                DeltaType = CareerDeltaType.ContractProgress,
+                StringKey = "11111111-1111-1111-1111-111111111111",
+                StringPayload = node
+            });
+
+            using (var ms = new MemoryStream(framed))
+            {
+                NetPacket pkt = PacketSerializer.ReadFramedPacket(ms);
+                Assert(pkt != null && pkt.Type == PacketType.CareerDelta, "ContractProgress Delta Framed");
+                CareerDeltaPacket delta = PacketSerializer.DeserializeCareerDelta(pkt.Payload);
+                Assert(delta.DeltaType == CareerDeltaType.ContractProgress, "ContractProgress Type Preserved");
+                Assert(delta.StringKey == "11111111-1111-1111-1111-111111111111" && delta.StringPayload == node, "ContractProgress Payload Preserved");
             }
         }
 

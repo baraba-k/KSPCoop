@@ -17,7 +17,8 @@ namespace KSPCoop.Shared
         ContractFailedOrCancelled = 7,
         FacilityUpgraded = 8,
         KerbalHiredOrUpdated = 9,
-        Milestone = 10
+        Milestone = 10,
+        ContractProgress = 11
     }
 
     public enum CareerTransactionReason : byte

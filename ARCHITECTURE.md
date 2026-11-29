@@ -59,6 +59,12 @@ Accepted, completed, failed, and cancelled contracts are synchronized, but the
 career checksum deliberately includes only active contracts. Finished contracts
 are archived in `ContractsFinished` without recreating duplicates.
 
+Active contract nodes are polled once per second. When a parameter state changes,
+the client sends a `ContractProgress` delta with the updated contract node. The
+server stores the node in the contract record and rebroadcasts it, so reconnecting
+clients receive the latest progress in the career snapshot. Receivers apply
+parameter states by index and never reopen a completed or failed contract.
+
 ## Vessel Authority
 
 Each vessel has one authority owner. The owner sends physics-bubble state and

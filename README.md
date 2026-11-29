@@ -16,6 +16,7 @@
 - **Server Admin Console**: Player list, kick, ban, broadcast, save, and shutdown commands on the dedicated server.
 - **Mod API**: `CoopKspApi` exposes chat, player-list, and connection events to other KSP mods.
 - **Planet Pack Support**: Vessel reference bodies travel by name, with an index fallback for stock systems.
+- **Shared Contract Progress**: Parameter progress on active contracts is synchronized, so a stage completed by one player updates the contract for the whole crew.
 - **Desync & Anti-Grief Protection**: Protocol and DLC validation, launch-site locking, and remote-vessel deletion protection.
 - **Full Localization**: English, Russian, Spanish, German, French, Italian, Japanese, Simplified Chinese, and Brazilian Portuguese.
 - **Automatic Updates**: The client checks GitHub from the F10 window. The dedicated server checks and applies server updates automatically.
