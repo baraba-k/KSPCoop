@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using KSPCoop.Shared;
 
 namespace KSPCoop.Server
@@ -7,23 +8,49 @@ namespace KSPCoop.Server
     {
         private static void Main(string[] args)
         {
-            int port = 25565;
-            string bindIp = "0.0.0.0";
-            string password = string.Empty;
+            string configPath = null;
+            int argIndex = 0;
+            if (args.Length >= 2 && string.Equals(args[0], "--config", StringComparison.OrdinalIgnoreCase))
+            {
+                configPath = args[1];
+                argIndex = 2;
+            }
 
-            if (args.Length > 0 && int.TryParse(args[0], out int parsed))
-                port = parsed;
-            if (args.Length > 1)
-                bindIp = args[1];
-            if (args.Length > 2)
-                password = args[2];
+            if (string.IsNullOrEmpty(configPath))
+                configPath = CoopServerConfig.DefaultPath();
 
-            var server = new CoopServer(bindIp, port, password);
-            server.PersistenceFilePath = "coop_server_state.dat";
+            CoopServerConfig cfg = CoopServerConfig.Load(configPath);
+
+            int port = cfg.Port;
+            string bindIp = cfg.BindIp;
+            string password = cfg.Password;
+
+            if (args.Length > argIndex && int.TryParse(args[argIndex], out int parsedPort))
+                port = parsedPort;
+            if (args.Length > argIndex + 1)
+                bindIp = args[argIndex + 1];
+            if (args.Length > argIndex + 2)
+                password = args[argIndex + 2];
+
+            var server = new CoopServer(bindIp, port, password)
+            {
+                TickIntervalMs = 1000 / Math.Max(1, cfg.TickHz),
+                AutoSaveSeconds = cfg.AutoSaveSeconds,
+                DedupeRewardSeconds = cfg.DedupeRewardSeconds,
+                MaxPlayers = cfg.MaxPlayers
+            };
+
+            string configDir = Path.GetDirectoryName(Path.GetFullPath(configPath)) ?? AppDomain.CurrentDomain.BaseDirectory;
+            string statePath = string.IsNullOrEmpty(cfg.StatePath) ? "coop_server_state.dat" : cfg.StatePath;
+            server.PersistenceFilePath = Path.IsPathRooted(statePath)
+                ? statePath
+                : Path.Combine(configDir, statePath);
+
             server.OnLog += Console.WriteLine;
             server.LoadStateFromDisk();
             server.Start();
 
+            Console.WriteLine($"KSPCoop server started on {bindIp}:{server.BoundPort}. Config: {configPath}");
             Console.WriteLine("Press ENTER to stop the KSPCoop Career Server...");
             Console.ReadLine();
             server.Stop();

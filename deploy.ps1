@@ -27,6 +27,15 @@ foreach ($t in $pluginTargets) {
 New-Item -ItemType Directory -Force -Path $serverOut | Out-Null
 Copy-Item (Join-Path $serverBin "KSPCoop.Server.exe") -Destination $serverOut -Force
 Copy-Item (Join-Path $sharedBin "KSPCoop.Shared.dll") -Destination $serverOut -Force
+$configSource = Join-Path $root "config\KSPCoop.cfg"
+if (Test-Path $configSource) {
+    foreach ($target in @($serverOut, $pluginsOut)) {
+        $configTarget = Join-Path $target "KSPCoop.cfg"
+        if (-not (Test-Path $configTarget)) {
+            Copy-Item $configSource -Destination $configTarget
+        }
+    }
+}
 Write-Host "Deployed standalone server to: $serverOut"
 
 if (Test-Path (Join-Path $root "README.md")) {

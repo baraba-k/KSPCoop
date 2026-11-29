@@ -102,7 +102,7 @@ namespace KSPCoop.Shared
             sb.Append("|CON:");
             for (int i = 0; i < sortedContracts.Count; i++)
             {
-                if (!string.Equals(sortedContracts[i].State, "Offered", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(sortedContracts[i].State, "Active", StringComparison.OrdinalIgnoreCase))
                     sb.AppendFormat("{0}:{1},", sortedContracts[i].ContractId, sortedContracts[i].State);
             }
 

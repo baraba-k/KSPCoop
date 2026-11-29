@@ -109,6 +109,10 @@ namespace KSPCoop.Shared
         // Quicksaves & Disk Persistence
         private readonly Dictionary<string, QuicksaveBundle> _quicksaves = new Dictionary<string, QuicksaveBundle>();
         public string PersistenceFilePath { get; set; } = string.Empty;
+        public int TickIntervalMs { get; set; } = 50;
+        public double AutoSaveSeconds { get; set; } = 30.0;
+        public double DedupeRewardSeconds { get; set; } = 1.5;
+        public int MaxPlayers { get; set; } = 8;
         private volatile bool _stateDirty = false;
         private readonly List<(CareerDeltaType type, double amount, int playerId, DateTime utc)> _recentRewardDeltas =
             new List<(CareerDeltaType, double, int, DateTime)>();
@@ -310,7 +314,7 @@ namespace KSPCoop.Shared
 
             while (_running)
             {
-                Thread.Sleep(50); // 20 Hz server tick
+                Thread.Sleep(Math.Max(1, TickIntervalMs)); // configurable server tick
                 var now = DateTime.UtcNow;
                 double dt = (now - last).TotalSeconds;
                 last = now;
@@ -337,7 +341,7 @@ namespace KSPCoop.Shared
                 }
 
                 autoSaveAccumulator += dt;
-                if (autoSaveAccumulator >= 30.0)
+                if (autoSaveAccumulator >= AutoSaveSeconds)
                 {
                     autoSaveAccumulator = 0;
                     if (_stateDirty && !string.IsNullOrEmpty(PersistenceFilePath))
@@ -767,7 +771,7 @@ namespace KSPCoop.Shared
                         || delta.Reason == CareerTransactionReason.Unknown))
                 {
                     DateTime nowUtc = DateTime.UtcNow;
-                    _recentRewardDeltas.RemoveAll(r => (nowUtc - r.utc).TotalSeconds > 1.5);
+                    _recentRewardDeltas.RemoveAll(r => (nowUtc - r.utc).TotalSeconds > DedupeRewardSeconds);
                     bool isDup = _recentRewardDeltas.Exists(r =>
                         r.playerId != session.PlayerId &&
                         r.type == delta.DeltaType &&

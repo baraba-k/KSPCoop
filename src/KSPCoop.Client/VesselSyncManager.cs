@@ -1535,6 +1535,7 @@ namespace KSPCoop.Client
             }
             bool isFlightOrOrbit = sit == Vessel.Situations.FLYING || sit == Vessel.Situations.SUB_ORBITAL || sit == Vessel.Situations.ORBITING || sit == Vessel.Situations.ESCAPING;
             bool addedRenderer = EnsureOrbitRenderer(v);
+            ApplyRemoteOrbitColor(v, pkt.OwnerPlayerId);
             if (v.vesselType == VesselType.Debris || v.vesselType == VesselType.EVA)
             {
                 if (v.orbitDriver?.Renderer != null)
@@ -3010,6 +3011,9 @@ namespace KSPCoop.Client
         private static void EnsureRemoteDiscovered(Vessel v)
         {
             if (v == null || v.DiscoveryInfo == null) return;
+            // Do not grant Tracking Station map icons beyond the local facility level.
+            if (ScenarioUpgradeableFacilities.GetFacilityLevel(SpaceCenterFacility.TrackingStation) < 0.5f)
+                return;
             if ((v.DiscoveryInfo.Level & DiscoveryLevels.Owned) != 0) return;
 
             // DiscoveryInfo.SetLevel fires onKnowledgeChanged. KSP's CometVessel handler throws
@@ -3035,6 +3039,32 @@ namespace KSPCoop.Client
         private static readonly MethodInfo _addOrbitRendererMethod = typeof(Vessel).GetMethod(
             "AddOrbitRenderer",
             BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+
+        private static readonly Color[] RemoteOrbitPalette =
+        {
+            new Color(1.00f, 0.23f, 0.19f), // red
+            new Color(1.00f, 0.58f, 0.00f), // orange
+            new Color(1.00f, 0.80f, 0.00f), // yellow
+            new Color(0.20f, 0.78f, 0.35f), // green
+            new Color(0.00f, 0.78f, 0.75f), // teal
+            new Color(0.00f, 0.48f, 1.00f), // blue
+            new Color(0.35f, 0.34f, 0.84f), // indigo
+            new Color(0.69f, 0.32f, 0.87f), // purple
+            new Color(1.00f, 0.18f, 0.33f), // pink
+            new Color(0.64f, 0.52f, 0.36f)  // brown
+        };
+
+        private void ApplyRemoteOrbitColor(Vessel v, int ownerId)
+        {
+            if (v == null || ownerId == 0 || ownerId == _net.LocalPlayerId) return;
+            if (v.vesselType == VesselType.Debris || v.vesselType == VesselType.EVA) return;
+            var renderer = v.orbitRenderer ?? v.orbitDriver?.Renderer;
+            if (renderer == null) return;
+            Color color = RemoteOrbitPalette[(Math.Max(1, ownerId) - 1) % RemoteOrbitPalette.Length];
+            if (renderer.orbitColor == color) return;
+            renderer.orbitColor = color;
+            renderer.SetColor(color);
+        }
 
         private static bool EnsureOrbitRenderer(Vessel v)
         {
@@ -3372,6 +3402,8 @@ namespace KSPCoop.Client
                     if (existing.loaded) EnsureRemoteVesselVisible(existing);
                     TuneVesselRanges(existing);
                     EnsureOrbitRenderer(existing);
+                    _authorities.TryGetValue(protoPkt.VesselId, out int existingOwner);
+                    ApplyRemoteOrbitColor(existing, existingOwner);
                     if (HighLogic.LoadedScene == GameScenes.TRACKSTATION && partCountChanged)
                     {
                         RefreshTrackingStationList();
@@ -3560,6 +3592,8 @@ namespace KSPCoop.Client
                         if (newV.loaded) EnsureRemoteVesselVisible(newV);
 
                         EnsureOrbitRenderer(newV);
+                        _authorities.TryGetValue(protoPkt.VesselId, out int newOwner);
+                        ApplyRemoteOrbitColor(newV, newOwner);
 
                         // Initialize world CoMD immediately so unloaded vessel icons never appear at planet center
                         CelestialBody protoBody = (proto.orbitSnapShot != null && proto.orbitSnapShot.ReferenceBodyIndex >= 0 && proto.orbitSnapShot.ReferenceBodyIndex < FlightGlobals.Bodies.Count)

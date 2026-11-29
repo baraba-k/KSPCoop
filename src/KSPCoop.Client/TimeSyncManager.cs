@@ -309,6 +309,12 @@ namespace KSPCoop.Client
             {
                 _lastObservedWarpIndex = warpIndex;
                 TimeWarp.SetRate(warpIndex, true);
+                if (TimeWarp.CurrentRateIndex != warpIndex)
+                {
+                    // The request was rejected (for example normal warp in atmosphere).
+                    // Keep the last applied index so the next key press is not swallowed.
+                    _lastObservedWarpIndex = TimeWarp.CurrentRateIndex;
+                }
             }
             finally
             {

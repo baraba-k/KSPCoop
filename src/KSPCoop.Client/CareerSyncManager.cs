@@ -754,6 +754,16 @@ namespace KSPCoop.Client
                     break;
                 }
             }
+            if (existing == null && ContractSystem.Instance.ContractsFinished != null)
+            {
+                foreach (var c in ContractSystem.Instance.ContractsFinished)
+                {
+                    if (c != null && c.ContractGuid.ToString() == cr.ContractId)
+                        return; // already archived, never recreate a clone
+                }
+            }
+            if (existing == null && !string.Equals(cr.State, "Active", StringComparison.OrdinalIgnoreCase))
+                return; // do not recreate completed/offered contracts
 
             if (existing != null)
             {
