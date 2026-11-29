@@ -1457,6 +1457,8 @@ namespace KSPCoop.Client
             if (engineDirty && v.loaded && v.parts != null)
             {
                 _lastAppliedEngineState[pkt.VesselId] = (pkt.MainThrottle, pkt.CurrentStage);
+                bool noFuel = pkt.MainThrottle <= 0.001f
+                    || (pkt.LiquidFuelRatio <= 0.001f && pkt.OxidizerRatio <= 0.001f && pkt.MonoPropellantRatio <= 0.001f);
                 for (int i = 0; i < v.parts.Count; i++)
                 {
                     Part p = v.parts[i];
@@ -1472,20 +1474,23 @@ namespace KSPCoop.Client
                         if (isCoPilot)
                             me.thrustPercentage = 0f;
 
-                        if (stageActive)
+                        if (noFuel || !stageActive)
                         {
-                            // Ignite at stage activation even while throttle is still zero.
-                            // Otherwise the remote engine never becomes EngineIgnited and
-                            // its plume can never appear when the pilot throttles up.
+                            // The owner cut throttle or ran out of fuel. Shut the remote
+                            // engine down instead of leaving its old plume running.
+                            if (me.EngineIgnited)
+                            {
+                                try { me.Shutdown(); } catch { }
+                            }
+                            me.currentThrottle = 0f;
+                        }
+                        else
+                        {
                             if (!me.EngineIgnited)
                             {
                                 try { me.Activate(); } catch { }
                             }
                             me.currentThrottle = pkt.MainThrottle;
-                        }
-                        else if (me.EngineIgnited)
-                        {
-                            me.currentThrottle = 0f;
                         }
                     }
                 }
@@ -2289,6 +2294,22 @@ namespace KSPCoop.Client
 
             string remoteId = remote.id.ToString();
             string activeId = active.id.ToString();
+
+            // Do not disable collisions between a remote ship and the player's EVA kerbal.
+            // That made the kerbal fall through the ship locally while observers still saw
+            // him standing on it, and the camera shook.
+            if (active.vesselType == VesselType.EVA)
+            {
+                if (_remoteCollisionPairs.TryGetValue(remoteId, out var evaPrev)
+                    && Guid.TryParse(evaPrev.activeVesselId, out Guid evaOldId))
+                {
+                    Vessel evaOld = FindVesselByGuid(evaOldId);
+                    if (evaOld != null) SetColliderPairsIgnored(remote, evaOld, false);
+                }
+                _remoteCollisionPairs.Remove(remoteId);
+                return;
+            }
+
             if (_remoteCollisionPairs.TryGetValue(remoteId, out var previous))
             {
                 if (previous.activeVesselId == activeId && previous.ignored == ignore)
@@ -2576,7 +2597,7 @@ namespace KSPCoop.Client
                     // Effect names exist only on ModuleEnginesFX, not on the base ModuleEngines.
                     if (!(p.Modules[m] is ModuleEnginesFX mefx)) continue;
 
-                    bool burning = mefx.EngineIgnited || (stageActive && throttle > 0.001f);
+                    bool burning = throttle > 0.001f && (mefx.EngineIgnited || stageActive);
                     if (burning)
                     {
                         if (!mefx.EngineIgnited)
@@ -2587,6 +2608,11 @@ namespace KSPCoop.Client
                         // FX groups are created by SetupFXGroups/FXUpdate. p.Effect alone
                         // is a no-op when the group does not exist yet.
                         try { mefx.SetupFXGroups(); } catch { }
+                        try { mefx.FXUpdate(); } catch { }
+                    }
+                    else
+                    {
+                        mefx.currentThrottle = 0f;
                         try { mefx.FXUpdate(); } catch { }
                     }
 
@@ -2697,6 +2723,7 @@ namespace KSPCoop.Client
         {
             if (v?.parts == null) return string.Empty;
             if (v.vesselType == VesselType.Debris
+                || v.vesselType == VesselType.EVA
                 || v.vesselType == VesselType.Flag || v.vesselType == VesselType.SpaceObject)
                 return string.Empty;
             var sb = new System.Text.StringBuilder(512);
@@ -3983,6 +4010,7 @@ namespace KSPCoop.Client
             if (HighLogic.LoadedScene != GameScenes.FLIGHT || v == null) return;
             if (!IsSyncableVesselType(v.vesselType)) return;
             if (v.vesselType == VesselType.Debris
+                || v.vesselType == VesselType.EVA
                 || v.vesselType == VesselType.Flag || v.vesselType == VesselType.SpaceObject) return;
             string vid = v.id.ToString();
             if (!HasAuthority(vid) || IsActingAsCoPilotOn(vid)) return;
