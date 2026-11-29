@@ -55,6 +55,34 @@ namespace KSPCoop.Client
             public float ReceivedUnscaledTime;
             public float Throttle;
             public string Situation = string.Empty;
+            public InterpolationTarget Prev;
+
+            public Vector3d GetRenderWorldPos()
+            {
+                if (Prev == null || Body == null) return GetWorldPos();
+                double t0 = Prev.ReceivedUnscaledTime;
+                double t1 = ReceivedUnscaledTime;
+                if (t1 <= t0) return GetWorldPos();
+                double renderTime = Time.unscaledTime - (t1 - t0);
+                if (renderTime <= t0) return Prev.GetWorldPos();
+                if (renderTime >= t1)
+                    return GetWorldPosAt(Math.Min(0.05, renderTime - t1));
+                double f = (renderTime - t0) / (t1 - t0);
+                return Body.position + Body.bodyTransform.rotation * Vector3d.Lerp(Prev.BodyRelPos, BodyRelPos, f);
+            }
+
+            public Quaternion GetRenderWorldRot()
+            {
+                if (Prev == null || Body == null) return GetWorldRot();
+                double t0 = Prev.ReceivedUnscaledTime;
+                double t1 = ReceivedUnscaledTime;
+                if (t1 <= t0) return GetWorldRot();
+                double renderTime = Time.unscaledTime - (t1 - t0);
+                if (renderTime <= t0) return Prev.GetWorldRot();
+                if (renderTime >= t1) return GetWorldRotAt(Math.Min(0.05, renderTime - t1));
+                double f = (renderTime - t0) / (t1 - t0);
+                return Quaternion.Slerp(Prev.GetWorldRot(), GetWorldRot(), (float)f);
+            }
 
             public Vector3d GetWorldPosAt(double dt) => Body != null ? (Body.position + Body.bodyTransform.rotation * (BodyRelPos + BodyRelVel * dt)) : (BodyRelPos + BodyRelVel * dt);
             public Vector3d GetWorldPos() => Body != null ? (Body.position + Body.bodyTransform.rotation * BodyRelPos) : BodyRelPos;
@@ -1879,6 +1907,8 @@ namespace KSPCoop.Client
                 Throttle = pkt.MainThrottle,
                 Situation = pkt.Situation
             };
+            if (prevTarget != null) prevTarget.Prev = null;
+            newTarget.Prev = (hasPrev && prevTarget != null && prevTarget.Body == body) ? prevTarget : null;
             _interpCache[pkt.VesselId] = newTarget;
 
             // Snap immediately on very first telemetry packet if co-piloting so initial orientation & pos match
@@ -2262,9 +2292,8 @@ namespace KSPCoop.Client
                 }
 
                 // Bounded velocity and angular-velocity prediction from packet timestamp (eliminates rotation & position sawtooth!)
-                double rotDt = Math.Max(0.0, Math.Min(0.03, Time.unscaledTime - t.ReceivedUnscaledTime));
-                Vector3d targetWorldPos = t.GetWorldPos();
-                Quaternion targetWorldRot = t.GetWorldRotAt(rotDt);
+                Vector3d targetWorldPos = t.GetRenderWorldPos();
+                Quaternion targetWorldRot = t.GetRenderWorldRot();
                 Vector3 targetWorldAngVel = t.GetWorldAngVel();
                 Vector3d targetWorldVel = t.GetWorldRbVel(targetWorldPos);
 
