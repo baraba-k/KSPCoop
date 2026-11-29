@@ -167,4 +167,4 @@ dotnet publish src\KSPCoop.Server\KSPCoop.Server.csproj `
 .\deploy.ps1 -KspDir "C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program"
 ```
 
-Архитектура описана в [ARCHITECTURE.md](ARCHITECTURE.md). Проект распространяется по [лицензии MIT](LICENSE).
+Архитектура описана в [ARCHITECTURE.md](ARCHITECTURE.md). Совместимость с модами описана в [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md). Проект распространяется по [лицензии MIT](LICENSE).

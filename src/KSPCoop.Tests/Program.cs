@@ -56,6 +56,8 @@ namespace KSPCoop.Tests
             TestReconnectNoDuplicateVessels();
             TestVesselScienceDataRoundtrip();
             TestVesselScienceDataServerRelayAndLateJoin();
+            TestVesselResourceDataRoundtrip();
+            TestVesselResourceDataServerRelayLateJoinAndAuthority();
 
             Console.WriteLine("=================================================");
             Console.WriteLine($"Results: {_passed} Passed, {_failed} Failed.");
@@ -1257,8 +1259,9 @@ namespace KSPCoop.Tests
         {
             Console.WriteLine("\n--- Testing VesselScienceData Serialization Roundtrip ---");
 
-            Assert(PacketSerializer.ProtocolVersion == 9, "ProtocolVersion bumped to 9");
+            Assert(PacketSerializer.ProtocolVersion == 10, "ProtocolVersion bumped to 10");
             Assert((byte)PacketType.VesselScienceData == 29, "PacketType VesselScienceData == 29");
+            Assert((byte)PacketType.VesselResourceData == 30, "PacketType VesselResourceData == 30");
 
             string expNode = "ScienceData\n{\n\tid = crewReport@KerbinSrfLandedShores\n\tdata = 2.5\n\ttransmit = 1\n\ttriggered = True\n\tcontainer = 123\n}";
             string labNode1 = "ScienceData\n{\n\tid = temperatureScan@KerbinFlyingLow\n\tdata = 6.0\n\ttransmit = 0.8\n\ttriggered = True\n\tcontainer = 456\n}";
@@ -1438,6 +1441,194 @@ namespace KSPCoop.Tests
                             }
                         }
                         Assert(parts.Contains(777u) && parts.Contains(888u), "Late joiner receives merged stored science records for vessel");
+                    }
+                }
+            }
+            finally
+            {
+                server.Stop();
+            }
+        }
+
+        private static void TestVesselResourceDataRoundtrip()
+        {
+            Console.WriteLine("\n--- Testing VesselResourceData Serialization Roundtrip ---");
+
+            var pkt = new VesselResourceDataPacket
+            {
+                VesselId = "4a2504e0-4f89-11d3-9a0c-0305e82c3399",
+                SourcePlayerId = 4
+            };
+            pkt.Records.Add(new ResourceAmountRecord
+            {
+                PartFlightId = 4294967290u,
+                ResourceName = "LiquidFuel",
+                Amount = 123.456,
+                MaxAmount = 500.0,
+                DataHash = PacketSerializer.ComputeResourceHash(4294967290u, "LiquidFuel", 123.456, 500.0)
+            });
+            pkt.Records.Add(new ResourceAmountRecord
+            {
+                PartFlightId = 42u,
+                ResourceName = "ScrapMetal",
+                Amount = 0.0,
+                MaxAmount = 1000.0,
+                DataHash = PacketSerializer.ComputeResourceHash(42u, "ScrapMetal", 0.0, 1000.0)
+            });
+
+            byte[] framed = PacketSerializer.SerializeVesselResourceData(pkt);
+            using (var ms = new MemoryStream(framed))
+            {
+                NetPacket np = PacketSerializer.ReadFramedPacket(ms);
+                Assert(np.Type == PacketType.VesselResourceData, "Framed resource packet decodes to VesselResourceData");
+
+                VesselResourceDataPacket dec = PacketSerializer.DeserializeVesselResourceData(np.Payload);
+                Assert(dec.VesselId == pkt.VesselId && dec.SourcePlayerId == 4, "Resource packet vessel/source roundtrip");
+                Assert(dec.Records.Count == 2, "Resource record count roundtrip");
+                Assert(dec.Records[0].PartFlightId == 4294967290u, "Resource part flightID (uint) roundtrip above int.MaxValue");
+                Assert(dec.Records[0].ResourceName == "LiquidFuel", "Resource name roundtrip");
+                Assert(Math.Abs(dec.Records[0].Amount - 123.456) < 0.0001 && Math.Abs(dec.Records[0].MaxAmount - 500.0) < 0.0001, "Resource amount/max roundtrip");
+                Assert(dec.Records[0].DataHash == pkt.Records[0].DataHash, "Resource hash stable across roundtrip");
+                Assert(dec.Records[1].ResourceName == "ScrapMetal" && dec.Records[1].Amount == 0.0, "Zero-amount mod resource roundtrip");
+            }
+
+            // Hash must be deterministic and culture-invariant.
+            string hEn, hRu;
+            var origCulture = System.Threading.Thread.CurrentThread.CurrentCulture;
+            try
+            {
+                System.Threading.Thread.CurrentThread.CurrentCulture = new System.Globalization.CultureInfo("en-US");
+                hEn = PacketSerializer.ComputeResourceHash(7u, "Oxidizer", 12.34, 90.0);
+                System.Threading.Thread.CurrentThread.CurrentCulture = new System.Globalization.CultureInfo("ru-RU");
+                hRu = PacketSerializer.ComputeResourceHash(7u, "Oxidizer", 12.34, 90.0);
+            }
+            finally
+            {
+                System.Threading.Thread.CurrentThread.CurrentCulture = origCulture;
+            }
+            Assert(hEn == hRu, "Resource hash identical across locales");
+
+            Assert(PacketSerializer.ComputeResourceHash(1u, "A", 1.0, 10.0) != PacketSerializer.ComputeResourceHash(1u, "A", 2.0, 10.0), "Resource hash changes when amount changes");
+            Assert(PacketSerializer.ComputeResourceHash(1u, "A", 1.0, 10.0) != PacketSerializer.ComputeResourceHash(1u, "B", 1.0, 10.0), "Resource hash changes when name changes");
+            Assert(PacketSerializer.ComputeResourceHash(1u, "A", 1.0, 10.0) != PacketSerializer.ComputeResourceHash(2u, "A", 1.0, 10.0), "Resource hash changes when part changes");
+        }
+
+        private static void TestVesselResourceDataServerRelayLateJoinAndAuthority()
+        {
+            Console.WriteLine("\n--- Testing VesselResourceData Relay, Merge, Late Join & Authority Rejection ---");
+
+            var server = new CoopServer("127.0.0.1", 0, string.Empty);
+            server.Start();
+            const string vid = "res-vessel-1";
+            try
+            {
+                using (var tcp1 = new TcpClient())
+                using (var tcp2 = new TcpClient())
+                {
+                    tcp1.Connect("127.0.0.1", server.BoundPort);
+                    tcp2.Connect("127.0.0.1", server.BoundPort);
+                    var s1 = tcp1.GetStream();
+                    var s2 = tcp2.GetStream();
+
+                    byte[] hs1 = PacketSerializer.SerializeHandshakeRequest("ResPilot1", string.Empty);
+                    s1.Write(hs1, 0, hs1.Length);
+                    PacketSerializer.ReadFramedPacket(s1); // HandshakeResponse
+                    PacketSerializer.ReadFramedPacket(s1); // Career snapshot
+
+                    byte[] hs2 = PacketSerializer.SerializeHandshakeRequest("ResPilot2", string.Empty);
+                    s2.Write(hs2, 0, hs2.Length);
+                    PacketSerializer.ReadFramedPacket(s2);
+
+                    // Pilot1 registers the vessel and becomes its owner (authority).
+                    byte[] vp = PacketSerializer.SerializeVesselProto(new VesselProtoPacket { VesselId = vid, VesselName = "ResShip", VesselType = "Ship", ProtoNodeText = "VESSEL {}" });
+                    s1.Write(vp, 0, vp.Length);
+                    byte[] scene = PacketSerializer.FramePacket(PacketType.PlayerSceneUpdate, bw =>
+                    {
+                        PacketSerializer.WriteString(bw, "FLIGHT");
+                        PacketSerializer.WriteString(bw, vid);
+                        PacketSerializer.WriteString(bw, "ResShip");
+                    });
+                    s1.Write(scene, 0, scene.Length);
+                    System.Threading.Thread.Sleep(60);
+                    while (s2.DataAvailable) PacketSerializer.ReadFramedPacket(s2);
+
+                    var send = new VesselResourceDataPacket { VesselId = vid, SourcePlayerId = 1 };
+                    send.Records.Add(new ResourceAmountRecord { PartFlightId = 111u, ResourceName = "LiquidFuel", Amount = 90.0, MaxAmount = 100.0 });
+                    byte[] framed = PacketSerializer.SerializeVesselResourceData(send);
+                    s1.Write(framed, 0, framed.Length);
+
+                    bool relayed = false;
+                    for (int i = 0; i < 6; i++)
+                    {
+                        NetPacket pkt = PacketSerializer.ReadFramedPacket(s2);
+                        if (pkt != null && pkt.Type == PacketType.VesselResourceData)
+                        {
+                            var dec = PacketSerializer.DeserializeVesselResourceData(pkt.Payload);
+                            if (dec.VesselId == vid && dec.Records.Count == 1 && dec.Records[0].PartFlightId == 111u
+                                && dec.Records[0].ResourceName == "LiquidFuel")
+                            {
+                                relayed = true;
+                                break;
+                            }
+                        }
+                    }
+                    Assert(relayed, "Resource packet relayed to other authenticated client, not back to sender");
+
+                    // Pilot2 (non-owner) attempts to push a resource update -> must be rejected by authority.
+                    var rogue = new VesselResourceDataPacket { VesselId = vid, SourcePlayerId = 2 };
+                    rogue.Records.Add(new ResourceAmountRecord { PartFlightId = 111u, ResourceName = "LiquidFuel", Amount = 1.0, MaxAmount = 100.0 });
+                    byte[] rogueFramed = PacketSerializer.SerializeVesselResourceData(rogue);
+                    while (s1.DataAvailable) PacketSerializer.ReadFramedPacket(s1);
+                    s2.Write(rogueFramed, 0, rogueFramed.Length);
+                    System.Threading.Thread.Sleep(60);
+
+                    bool rogueReachedOwner = false;
+                    bool rogueAmountOnOwner = false;
+                    while (s1.DataAvailable)
+                    {
+                        var pkt = PacketSerializer.ReadFramedPacket(s1);
+                        if (pkt != null && pkt.Type == PacketType.VesselResourceData)
+                        {
+                            rogueReachedOwner = true;
+                            var dec = PacketSerializer.DeserializeVesselResourceData(pkt.Payload);
+                            if (dec.Records.Count > 0 && dec.Records[0].Amount < 10.0) rogueAmountOnOwner = true;
+                        }
+                    }
+                    Assert(!rogueReachedOwner && !rogueAmountOnOwner, "Non-owner resource update rejected when authority exists");
+
+                    // Owner pushes a second resource (a mod resource on another part) - server must merge.
+                    var send2 = new VesselResourceDataPacket { VesselId = vid, SourcePlayerId = 1 };
+                    send2.Records.Add(new ResourceAmountRecord { PartFlightId = 222u, ResourceName = "ScrapMetal", Amount = 5.0, MaxAmount = 50.0 });
+                    byte[] framed2 = PacketSerializer.SerializeVesselResourceData(send2);
+                    s1.Write(framed2, 0, framed2.Length);
+                    System.Threading.Thread.Sleep(60);
+                    while (s2.DataAvailable) PacketSerializer.ReadFramedPacket(s2);
+
+                    // Late joiner must receive merged records: both LiquidFuel (part 111) and ScrapMetal (part 222).
+                    using (var tcp3 = new TcpClient())
+                    {
+                        tcp3.Connect("127.0.0.1", server.BoundPort);
+                        var s3 = tcp3.GetStream();
+                        byte[] hs3 = PacketSerializer.SerializeHandshakeRequest("ResLateJoiner", string.Empty);
+                        s3.Write(hs3, 0, hs3.Length);
+                        System.Threading.Thread.Sleep(80);
+
+                        var partIds = new List<uint>();
+                        var names = new List<string>();
+                        while (s3.DataAvailable)
+                        {
+                            NetPacket pkt = PacketSerializer.ReadFramedPacket(s3);
+                            if (pkt != null && pkt.Type == PacketType.VesselResourceData)
+                            {
+                                var dec = PacketSerializer.DeserializeVesselResourceData(pkt.Payload);
+                                if (dec.VesselId == vid)
+                                {
+                                    foreach (var r in dec.Records) { partIds.Add(r.PartFlightId); names.Add(r.ResourceName); }
+                                }
+                            }
+                        }
+                        Assert(partIds.Contains(111u) && partIds.Contains(222u), "Late joiner receives merged resource records (all parts) for vessel");
+                        Assert(names.Contains("LiquidFuel") && names.Contains("ScrapMetal"), "Late joiner receives multiple resource names");
                     }
                 }
             }

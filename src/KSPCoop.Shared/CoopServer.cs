@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -107,6 +107,11 @@ namespace KSPCoop.Shared
         // Used to bring a late-joining client up to date without re-syncing the whole carrier.
         private readonly Dictionary<string, List<ScienceModuleRecord>> _vesselScienceData =
             new Dictionary<string, List<ScienceModuleRecord>>();
+
+        // Latest per-vessel generic resource amounts, keyed by vesselId -> list of ResourceAmountRecord.
+        // Merged by (partFlightId, resourceName) so late joiners get the full current picture.
+        private readonly Dictionary<string, List<ResourceAmountRecord>> _vesselResourceData =
+            new Dictionary<string, List<ResourceAmountRecord>>();
 
         // Co-Piloting State: vesselId -> (playerId -> Role)
         private readonly Dictionary<string, Dictionary<int, CoPilotRole>> _coPilotRoles = new Dictionary<string, Dictionary<int, CoPilotRole>>();
@@ -262,7 +267,7 @@ namespace KSPCoop.Shared
             {
                 byte[] shutdownPkt = PacketSerializer.FramePacket(PacketType.ServerShutdown, bw =>
                 {
-                    PacketSerializer.WriteString(bw, "Хост закрыл сервер и вышел из мира.");
+                    PacketSerializer.WriteString(bw, "РҐРѕСЃС‚ Р·Р°РєСЂС‹Р» СЃРµСЂРІРµСЂ Рё РІС‹С€РµР» РёР· РјРёСЂР°.");
                 });
                 Broadcast(shutdownPkt);
                 Thread.Sleep(100);
@@ -427,6 +432,7 @@ namespace KSPCoop.Shared
                         _protoVessels.Remove(vid);
                         _vesselStates.Remove(vid);
                         _vesselScienceData.Remove(vid);
+                        _vesselResourceData.Remove(vid);
                         _coPilotRoles.Remove(vid);
                         abandonedPrelaunchVids.Add(vid);
                     }
@@ -644,6 +650,9 @@ namespace KSPCoop.Shared
                 case PacketType.VesselScienceData:
                     HandleVesselScienceData(session, pkt.Payload);
                     break;
+                case PacketType.VesselResourceData:
+                    HandleVesselResourceData(session, pkt.Payload);
+                    break;
                 case PacketType.CoPilotJoinVessel:
                     HandleCoPilotJoin(session, pkt.Payload);
                     break;
@@ -768,6 +777,7 @@ namespace KSPCoop.Shared
                 }
 
                 SendStoredVesselScienceTo(session);
+                SendStoredVesselResourcesTo(session);
             }
 
             BroadcastPlayerList();
@@ -818,6 +828,7 @@ namespace KSPCoop.Shared
                                 _protoVessels.Remove(oldVid);
                                 _vesselStates.Remove(oldVid);
                                 _vesselScienceData.Remove(oldVid);
+                                _vesselResourceData.Remove(oldVid);
                                 _coPilotRoles.Remove(oldVid);
                                 removedPrelaunch.Add(oldVid);
                             }
@@ -863,6 +874,11 @@ namespace KSPCoop.Shared
                             Records = sciRecords
                         };
                         SendTo(session, PacketSerializer.SerializeVesselScienceData(sciPkt));
+                    }
+
+                    if (!string.IsNullOrEmpty(newVesselId))
+                    {
+                        SendStoredVesselResourcesTo(session, newVesselId);
                     }
                 }
 
@@ -1079,7 +1095,7 @@ namespace KSPCoop.Shared
                     Log($"DESYNC detected for {session.PlayerName}! Client(rev={clientRev}, {clientHash}), Server(rev={Career.Revision}, {serverHash}). Resyncing.");
                     SendTo(session, PacketSerializer.FramePacket(PacketType.DesyncAlert, bw =>
                     {
-                        PacketSerializer.WriteString(bw, $"Синхронизация карьеры (Ревизия {Career.Revision})");
+                        PacketSerializer.WriteString(bw, $"РЎРёРЅС…СЂРѕРЅРёР·Р°С†РёСЏ РєР°СЂСЊРµСЂС‹ (Р РµРІРёР·РёСЏ {Career.Revision})");
                     }));
                     SendTo(session, PacketSerializer.SerializeCareerSnapshot(Career));
                 }
@@ -1155,6 +1171,7 @@ namespace KSPCoop.Shared
                 _vesselAuthority.Remove(vesselId);
                 _vesselStates.Remove(vesselId);
                 _vesselScienceData.Remove(vesselId);
+                _vesselResourceData.Remove(vesselId);
                 _coPilotRoles.Remove(vesselId);
 
                 foreach (var c in _clients.Values)
@@ -1225,6 +1242,7 @@ namespace KSPCoop.Shared
                 _vesselAuthority.Remove(pkt.AbsorbedVesselId);
                 _vesselStates.Remove(pkt.AbsorbedVesselId);
                 _vesselScienceData.Remove(pkt.AbsorbedVesselId);
+                _vesselResourceData.Remove(pkt.AbsorbedVesselId);
                 _coPilotRoles.Remove(pkt.AbsorbedVesselId);
 
                 if (pkt.MergedProto != null)
@@ -1355,6 +1373,69 @@ namespace KSPCoop.Shared
                         Records = kv.Value
                     };
                     SendTo(session, PacketSerializer.SerializeVesselScienceData(pkt));
+                }
+            }
+        }
+
+        private void HandleVesselResourceData(ClientSession session, byte[] payload)
+        {
+            VesselResourceDataPacket pkt = PacketSerializer.DeserializeVesselResourceData(payload);
+            if (pkt == null || string.IsNullOrEmpty(pkt.VesselId))
+                return;
+
+            pkt.SourcePlayerId = session.PlayerId;
+
+            lock (_stateLock)
+            {
+                // Only the vessel's control owner may publish resource amounts when authority exists.
+                if (_vesselAuthority.TryGetValue(pkt.VesselId, out int resOwner) && resOwner != 0 && resOwner != session.PlayerId)
+                {
+                    Log($"Blocked resource data for {pkt.VesselId} from {session.PlayerName}: not the control owner.");
+                    return;
+                }
+
+                // Clients stream only changed records, so merge by (partFlightId, resourceName)
+                // instead of replacing, keeping other resources valid for late joiners.
+                if (!_vesselResourceData.TryGetValue(pkt.VesselId, out var stored) || stored == null)
+                {
+                    stored = new List<ResourceAmountRecord>();
+                    _vesselResourceData[pkt.VesselId] = stored;
+                }
+                var incoming = pkt.Records ?? new List<ResourceAmountRecord>();
+                for (int i = 0; i < incoming.Count; i++)
+                {
+                    ResourceAmountRecord rec = incoming[i];
+                    if (rec == null) continue;
+                    int existing = stored.FindIndex(s => s != null
+                        && s.PartFlightId == rec.PartFlightId
+                        && string.Equals(s.ResourceName, rec.ResourceName, StringComparison.Ordinal));
+                    if (existing >= 0)
+                        stored[existing] = rec;
+                    else
+                        stored.Add(rec);
+                }
+            }
+
+            BroadcastExcept(session.PlayerId, PacketSerializer.SerializeVesselResourceData(pkt));
+        }
+
+        private void SendStoredVesselResourcesTo(ClientSession session, string onlyVesselId = null)
+        {
+            lock (_stateLock)
+            {
+                foreach (var kv in _vesselResourceData)
+                {
+                    if (string.IsNullOrEmpty(kv.Key) || kv.Value == null || kv.Value.Count == 0)
+                        continue;
+                    if (onlyVesselId != null && !string.Equals(kv.Key, onlyVesselId, StringComparison.Ordinal))
+                        continue;
+                    var pkt = new VesselResourceDataPacket
+                    {
+                        VesselId = kv.Key,
+                        SourcePlayerId = 0,
+                        Records = kv.Value
+                    };
+                    SendTo(session, PacketSerializer.SerializeVesselResourceData(pkt));
                 }
             }
         }

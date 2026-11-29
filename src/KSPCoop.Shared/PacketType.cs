@@ -32,12 +32,14 @@ namespace KSPCoop.Shared
         VesselProtoRequest = 27,    // Request fresh ProtoVessel snapshot from owner
         VesselDockMerge = 28,       // Two vessels docked into one surviving vessel
         VesselScienceData = 29,     // Per-vessel sync of science module ScienceData (experiments & lab)
+        VesselResourceData = 30,    // Generic per-part PartResource amounts for any resource name
 
         // Co-Piloting (Shared Vessel Control)
-        CoPilotJoinVessel = 30,
-        CoPilotInput = 31,
-        CoPilotAction = 32,         // Discrete actions: Stage, Gear, Lights, Brakes, SAS, RCS, ActionGroup
-        CoPilotRoleAssign = 33,
+        // Note: this block moved from 30-33 to 31-34 in protocol v10 to reserve 30 for VesselResourceData.
+        CoPilotJoinVessel = 31,
+        CoPilotInput = 32,
+        CoPilotAction = 33,         // Discrete actions: Stage, Gear, Lights, Brakes, SAS, RCS, ActionGroup
+        CoPilotRoleAssign = 34,
 
         // Unified UTC Time & Warp Consensus
         TimeSync = 40,

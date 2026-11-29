@@ -167,4 +167,4 @@ Then package all three archives:
 .\deploy.ps1 -KspDir "C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program"
 ```
 
-Architecture details are documented in [ARCHITECTURE.md](ARCHITECTURE.md). The project is licensed under the [MIT License](LICENSE).
+Architecture details are documented in [ARCHITECTURE.md](ARCHITECTURE.md). Mod compatibility is documented in [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md). The project is licensed under the [MIT License](LICENSE).

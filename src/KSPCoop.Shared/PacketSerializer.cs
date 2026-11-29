@@ -25,7 +25,7 @@ namespace KSPCoop.Shared
     public static class PacketSerializer
     {
         public const int MaxPacketSize = 16 * 1024 * 1024; // 16 MB for full Career/Vessel ConfigNode snapshots
-        public const int ProtocolVersion = 9;
+        public const int ProtocolVersion = 10;
 
         public static byte[] FramePacket(PacketType type, Action<BinaryWriter> writePayload)
         {
@@ -849,6 +849,86 @@ namespace KSPCoop.Shared
                     sb.Append(nodes[i] ?? string.Empty).Append(';');
                 }
             }
+
+            unchecked
+            {
+                ulong h = 1469598103934665603UL;
+                string s = sb.ToString();
+                for (int i = 0; i < s.Length; i++)
+                {
+                    h ^= s[i];
+                    h *= 1099511628211UL;
+                }
+                return h.ToString("x16");
+            }
+        }
+
+        // --- Generic Per-Part Resource Amounts ---
+
+        public static byte[] SerializeVesselResourceData(VesselResourceDataPacket pkt)
+        {
+            var records = pkt?.Records ?? new List<ResourceAmountRecord>();
+            return FramePacket(PacketType.VesselResourceData, bw =>
+            {
+                WriteString(bw, pkt?.VesselId ?? string.Empty);
+                bw.Write(pkt?.SourcePlayerId ?? 0);
+                bw.Write(records.Count);
+                for (int i = 0; i < records.Count; i++)
+                {
+                    ResourceAmountRecord r = records[i];
+                    if (r == null)
+                    {
+                        bw.Write(0u);
+                        WriteString(bw, string.Empty);
+                        bw.Write(0.0);
+                        bw.Write(0.0);
+                        continue;
+                    }
+                    bw.Write(r.PartFlightId);
+                    WriteString(bw, r.ResourceName ?? string.Empty);
+                    bw.Write(r.Amount);
+                    bw.Write(r.MaxAmount);
+                }
+            });
+        }
+
+        public static VesselResourceDataPacket DeserializeVesselResourceData(byte[] payload)
+        {
+            var pkt = new VesselResourceDataPacket();
+            using (var ms = new MemoryStream(payload))
+            using (var br = new BinaryReader(ms, Encoding.UTF8))
+            {
+                pkt.VesselId = br.ReadString();
+                pkt.SourcePlayerId = br.ReadInt32();
+                int count = br.ReadInt32();
+                for (int i = 0; i < count; i++)
+                {
+                    var rec = new ResourceAmountRecord
+                    {
+                        PartFlightId = br.ReadUInt32(),
+                        ResourceName = br.ReadString(),
+                        Amount = br.ReadDouble(),
+                        MaxAmount = br.ReadDouble()
+                    };
+                    rec.DataHash = ComputeResourceHash(rec.PartFlightId, rec.ResourceName, rec.Amount, rec.MaxAmount);
+                    pkt.Records.Add(rec);
+                }
+            }
+            return pkt;
+        }
+
+        /// <summary>
+        /// Deterministic hash over part flight ID, resource name, amount and max.
+        /// Integer part is always included so a change from 0.0 to 99.99 is always detected;
+        /// the fractional part is rounded to reduce float noise from physics. Culture-invariant.
+        /// </summary>
+        public static string ComputeResourceHash(uint partFlightId, string resourceName, double amount, double maxAmount)
+        {
+            var sb = new StringBuilder(64);
+            sb.Append(partFlightId.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append('|');
+            sb.Append(resourceName ?? string.Empty).Append('|');
+            sb.Append(amount.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)).Append('|');
+            sb.Append(maxAmount.ToString("F2", System.Globalization.CultureInfo.InvariantCulture));
 
             unchecked
             {

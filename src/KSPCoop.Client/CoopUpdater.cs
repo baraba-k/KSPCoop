@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -10,13 +10,13 @@ using UnityEngine;
 namespace KSPCoop.Client
 {
     /// <summary>
-    /// Автообновление KSPCoop через GitHub Releases API.
-    /// Проверяет новый релиз в фоне и при согласии игрока скачивает KSPCoop_Release.zip,
-    /// запускает внешний .bat-скрипт, закрывает KSP для снятия блокировки DLL и перезапускает игру.
+    /// РђРІС‚РѕРѕР±РЅРѕРІР»РµРЅРёРµ KSPCoop С‡РµСЂРµР· GitHub Releases API.
+    /// РџСЂРѕРІРµСЂСЏРµС‚ РЅРѕРІС‹Р№ СЂРµР»РёР· РІ С„РѕРЅРµ Рё РїСЂРё СЃРѕРіР»Р°СЃРёРё РёРіСЂРѕРєР° СЃРєР°С‡РёРІР°РµС‚ KSPCoop_Release.zip,
+    /// Р·Р°РїСѓСЃРєР°РµС‚ РІРЅРµС€РЅРёР№ .bat-СЃРєСЂРёРїС‚, Р·Р°РєСЂС‹РІР°РµС‚ KSP РґР»СЏ СЃРЅСЏС‚РёСЏ Р±Р»РѕРєРёСЂРѕРІРєРё DLL Рё РїРµСЂРµР·Р°РїСѓСЃРєР°РµС‚ РёРіСЂСѓ.
     /// </summary>
     public class CoopUpdater
     {
-        public const string CurrentVersion = "1.3.2";
+        public const string CurrentVersion = "1.4.0";
 
         public string RepoSlug { get; set; } = UpdateVersionHelper.DefaultGitHubRepo;
 

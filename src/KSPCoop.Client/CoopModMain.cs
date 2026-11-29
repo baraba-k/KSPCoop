@@ -24,6 +24,7 @@ namespace KSPCoop.Client
         public CoPilotInputManager CoPilotInput { get; private set; }
         public TimeSyncManager TimeSync { get; private set; }
         public ScienceModuleSync ScienceSync { get; private set; }
+        public ResourceSync ResourceSyncManager { get; private set; }
 
         // UI State
         private bool _guiVisible = true;
@@ -218,6 +219,7 @@ namespace KSPCoop.Client
             CoPilotInput = new CoPilotInputManager(Net);
             TimeSync = new TimeSyncManager(Net);
             ScienceSync = new ScienceModuleSync(Net, VesselSync);
+            ResourceSyncManager = new ResourceSync(Net, VesselSync);
             TimeSync.IsAnyRemoteVesselWithin = meters => VesselSync.IsAnyRemoteVesselWithin(meters);
             TimeSync.IsHostFunc = () => IsHosting;
 
@@ -323,6 +325,7 @@ namespace KSPCoop.Client
                 CareerSync?.ResetSessionState();
                 TimeSync?.ResetSceneState();
                 ScienceSync?.Reset();
+                ResourceSyncManager?.Reset();
                 _players.Clear();
                 _pendingCareerSnapshot = null;
                 _editorLaunchBlockedBy = string.Empty;
@@ -468,6 +471,7 @@ namespace KSPCoop.Client
             _transitioningToCareer = false;
             TimeSync?.ResetSceneState();
             ScienceSync?.Reset();
+            ResourceSyncManager?.Reset();
             if (scene != GameScenes.FLIGHT)
             {
                 CoPilotInput?.LeaveCurrentVessel();
@@ -599,6 +603,7 @@ namespace KSPCoop.Client
             VesselSync?.Update();
             CareerSync?.Update();
             ScienceSync?.Poll();
+            ResourceSyncManager?.Poll();
 
             // Pending co-pilot board: stay on the current ship until the remote pose is fresh.
             // This prevents loading a stale ProtoVessel on the ground.
@@ -897,6 +902,7 @@ namespace KSPCoop.Client
             CareerSync?.ResetSessionState();
             TimeSync?.ResetSceneState();
             ScienceSync?.Reset();
+            ResourceSyncManager?.Reset();
             _players.Clear();
             _pendingCareerSnapshot = null;
             _editorLaunchBlockedBy = string.Empty;
@@ -1051,6 +1057,12 @@ namespace KSPCoop.Client
                     var sciPkt = PacketSerializer.DeserializeVesselScienceData(pkt.Payload);
                     if (IsInCareerScene() && !_transitioningToCareer)
                         ScienceSync?.HandleRemotePacket(sciPkt);
+                    break;
+
+                case PacketType.VesselResourceData:
+                    var resPkt = PacketSerializer.DeserializeVesselResourceData(pkt.Payload);
+                    if (IsInCareerScene() && !_transitioningToCareer)
+                        ResourceSyncManager?.HandleRemotePacket(resPkt);
                     break;
 
                 case PacketType.VesselStateUpdate:
