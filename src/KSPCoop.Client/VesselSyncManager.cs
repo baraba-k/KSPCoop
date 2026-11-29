@@ -1033,12 +1033,17 @@ namespace KSPCoop.Client
 
             string vid = v.id.ToString();
             bool hasInterpTarget = _interpCache.ContainsKey(vid);
-            // Loaded, unpacked vessels in the physics bubble are driven by interpolation.
-            // Loaded owned vessels are driven by their own physics. Never fight those.
-            if (v.loaded && !v.packed)
+            // Loaded vessels are driven either by their own physics (local authority) or by
+            // InterpolateRemoteVessels from live packets. Anchoring them from the orbit as
+            // well made CoMD and the mesh disagree, so the map icon and the ship itself
+            // showed up at different distances. Only anchor loaded vessels without a live
+            // interpolation target (stale telemetry fallback).
+            if (v.loaded)
             {
-                if (hasInterpTarget) return;
                 if (HasAuthority(vid)) return;
+                if (hasInterpTarget
+                    && Time.unscaledTime - _interpCache[vid].ReceivedUnscaledTime <= 2.5f)
+                    return;
             }
 
             CelestialBody body = GetVesselBody(v);
