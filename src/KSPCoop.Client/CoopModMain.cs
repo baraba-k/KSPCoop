@@ -26,6 +26,9 @@ namespace KSPCoop.Client
         public ScienceModuleSync ScienceSync { get; private set; }
         public ResourceSync ResourceSyncManager { get; private set; }
 
+        private static readonly System.Collections.Concurrent.ConcurrentQueue<string> _serverLogQueue =
+            new System.Collections.Concurrent.ConcurrentQueue<string>();
+
         // UI State
         private bool _guiVisible = true;
         private Rect _windowRect = new Rect(40, 100, 400, 540);
@@ -602,6 +605,9 @@ namespace KSPCoop.Client
 
         private void Update()
         {
+            for (int i = 0; i < 50 && _serverLogQueue.TryDequeue(out string serverLogLine); i++)
+                Debug.Log(serverLogLine);
+
             UpdateInputLocks();
 
             if (_reconnectAt > 0f && Time.unscaledTime >= _reconnectAt)
@@ -875,7 +881,7 @@ namespace KSPCoop.Client
             {
                 bool alreadyInCareer = IsInCareerScene();
                 var srv = new CoopServer(_hostBindIp, port, _hostPassword);
-                srv.OnLog += msg => Debug.Log($"[KSPCoop.Server] {msg}");
+                srv.OnLog += msg => _serverLogQueue.Enqueue($"[KSPCoop.Server] {msg}");
 
                 if (alreadyInCareer)
                 {
