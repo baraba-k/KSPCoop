@@ -1405,12 +1405,9 @@ namespace KSPCoop.Client
                 v.vesselName = pkt.VesselName;
                 if (v.protoVessel != null) v.protoVessel.vesselName = pkt.VesselName;
             }
-            if (!isCoPilot || !v.loaded)
-            {
-                if (IsFinite(pkt.Latitude)) v.latitude = pkt.Latitude;
-                if (IsFinite(pkt.Longitude)) v.longitude = pkt.Longitude;
-                if (IsFinite(pkt.Altitude)) v.altitude = pkt.Altitude;
-            }
+            if (IsFinite(pkt.Latitude)) v.latitude = pkt.Latitude;
+            if (IsFinite(pkt.Longitude)) v.longitude = pkt.Longitude;
+            if (IsFinite(pkt.Altitude)) v.altitude = pkt.Altitude;
             bool situationChanged = v.situation != sit;
             v.situation = sit;
             v.Landed = (sit == Vessel.Situations.LANDED || sit == Vessel.Situations.PRELAUNCH);
@@ -2524,6 +2521,10 @@ namespace KSPCoop.Client
             Vector3d worldPos = t.GetWorldPos();
             Vector3d srfVel = t.GetWorldSrfVel();
             Vector3d obtVel = t.GetWorldObtVel(worldPos);
+
+            if (v.orbit != null && v.orbit.referenceBody != t.Body) v.orbit.referenceBody = t.Body;
+            if (v.orbitDriver != null && v.orbitDriver.referenceBody != t.Body) v.orbitDriver.referenceBody = t.Body;
+            v.altitude = t.Body.GetAltitude(worldPos);
 
             v.srf_velocity = srfVel;
             v.obt_velocity = obtVel;
