@@ -1434,6 +1434,13 @@ namespace KSPCoop.Shared
 
             lock (_stateLock)
             {
+                if (_vesselAuthority.TryGetValue(vesselId, out int ownerBefore) && ownerBefore != 0 &&
+                    ownerBefore != session.PlayerId && targetPlayerId != session.PlayerId)
+                {
+                    Log($"Blocked role assignment on {vesselId} by {session.PlayerName}: not the control owner.");
+                    return;
+                }
+
                 if (!_coPilotRoles.TryGetValue(vesselId, out var roster))
                 {
                     roster = new Dictionary<int, CoPilotRole>();
@@ -1469,6 +1476,11 @@ namespace KSPCoop.Shared
                     }
                     _vesselAuthority[vesselId] = targetPlayerId;
                     newAuthorityOwner = targetPlayerId;
+                }
+                else if (_vesselAuthority.TryGetValue(vesselId, out int ownerAfter) && ownerAfter == targetPlayerId)
+                {
+                    _vesselAuthority[vesselId] = 0;
+                    newAuthorityOwner = 0;
                 }
 
                 roster[targetPlayerId] = newRole;
