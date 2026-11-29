@@ -14,7 +14,7 @@ namespace KSPCoop.Client
     {
         private readonly CoopNetworkClient _net;
         private float _lastStateSendUnscaledTime = 0f;
-        private const float StateSendInterval = 0.05f; // 20 Hz
+        private const float StateSendInterval = 0.0333f; // 30 Hz
         private bool _applyingRemote;
         private bool _isSceneTransitioning;
         private string _coPilotVesselId = string.Empty;
@@ -909,7 +909,7 @@ namespace KSPCoop.Client
                     if (HasAuthority(vid))
                     {
                         float now = Time.unscaledTime;
-                        float adaptiveInterval = (active.parts != null && active.parts.Count > 150) ? 0.10f : StateSendInterval;
+                        float adaptiveInterval = (active.parts != null && active.parts.Count > 150) ? 0.066f : StateSendInterval;
                         if (now - _lastStateSendUnscaledTime >= adaptiveInterval)
                         {
                             _lastStateSendUnscaledTime = now;
@@ -2410,18 +2410,7 @@ namespace KSPCoop.Client
                 {
                     v.gravityMultiplier = 0.0;
                     SetVesselPartsKinematic(v, true);
-                    if (posDiff.sqrMagnitude > 40000.0)
-                    {
-                        SetVesselWorldPose(v, targetWorldPos, targetWorldRot);
-                    }
-                    else
-                    {
-                        float lerpFactor = Mathf.Clamp01(Time.fixedDeltaTime * 25f);
-                        Quaternion curRot = v.vesselTransform != null ? v.vesselTransform.rotation : v.transform.rotation;
-                        SetVesselWorldPose(v,
-                            Vector3d.Lerp(currentPos, targetWorldPos, lerpFactor),
-                            Quaternion.Slerp(curRot, targetWorldRot, lerpFactor));
-                    }
+                    SetVesselWorldPose(v, targetWorldPos, targetWorldRot);
                     v.SetWorldVelocity(targetWorldVel);
                 }
 
