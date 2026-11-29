@@ -2696,7 +2696,7 @@ namespace KSPCoop.Client
         private static string ComputePartStateSignature(Vessel v)
         {
             if (v?.parts == null) return string.Empty;
-            if (v.vesselType == VesselType.Debris || v.vesselType == VesselType.EVA
+            if (v.vesselType == VesselType.Debris
                 || v.vesselType == VesselType.Flag || v.vesselType == VesselType.SpaceObject)
                 return string.Empty;
             var sb = new System.Text.StringBuilder(512);
@@ -2719,6 +2719,11 @@ namespace KSPCoop.Client
                     catch { }
                 }
             }
+            // Dedicated science and inventory modules are deliberately excluded from
+            // generic Load() because they need in-place application. They still must
+            // participate in change detection, including on an EVA Kerbal picking up
+            // construction debris.
+            sb.Append(ComputeScienceInventorySignature(v));
             return sb.ToString();
         }
 
@@ -3977,7 +3982,7 @@ namespace KSPCoop.Client
             if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected) return;
             if (HighLogic.LoadedScene != GameScenes.FLIGHT || v == null) return;
             if (!IsSyncableVesselType(v.vesselType)) return;
-            if (v.vesselType == VesselType.Debris || v.vesselType == VesselType.EVA
+            if (v.vesselType == VesselType.Debris
                 || v.vesselType == VesselType.Flag || v.vesselType == VesselType.SpaceObject) return;
             string vid = v.id.ToString();
             if (!HasAuthority(vid) || IsActingAsCoPilotOn(vid)) return;
