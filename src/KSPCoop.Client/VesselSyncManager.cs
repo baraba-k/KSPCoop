@@ -59,29 +59,42 @@ namespace KSPCoop.Client
 
             public Vector3d GetRenderWorldPos()
             {
-                if (Prev == null || Body == null) return GetWorldPos();
-                double t0 = Prev.ReceivedUnscaledTime;
-                double t1 = ReceivedUnscaledTime;
-                if (t1 <= t0) return GetWorldPos();
-                double renderTime = Time.unscaledTime - (t1 - t0);
-                if (renderTime <= t0) return Prev.GetWorldPos();
-                if (renderTime >= t1)
-                    return GetWorldPosAt(Math.Min(0.05, renderTime - t1));
-                double f = (renderTime - t0) / (t1 - t0);
-                return Body.position + Body.bodyTransform.rotation * Vector3d.Lerp(Prev.BodyRelPos, BodyRelPos, f);
+                if (Body == null) return GetWorldPos();
+                double renderTime = Time.unscaledTime - 0.1;
+                InterpolationTarget newer = null;
+                for (InterpolationTarget cur = this; cur != null; cur = cur.Prev)
+                {
+                    if (cur.ReceivedUnscaledTime <= renderTime)
+                    {
+                        if (newer == null) return cur.GetWorldPos();
+                        double span = newer.ReceivedUnscaledTime - cur.ReceivedUnscaledTime;
+                        if (span <= 0.0001) return newer.GetWorldPos();
+                        double f = (renderTime - cur.ReceivedUnscaledTime) / span;
+                        return Body.position + Body.bodyTransform.rotation * Vector3d.Lerp(cur.BodyRelPos, newer.BodyRelPos, f);
+                    }
+                    newer = cur;
+                }
+                return GetWorldPosAt(Math.Min(0.1, Math.Max(0.0, renderTime - ReceivedUnscaledTime)));
             }
 
             public Quaternion GetRenderWorldRot()
             {
-                if (Prev == null || Body == null) return GetWorldRot();
-                double t0 = Prev.ReceivedUnscaledTime;
-                double t1 = ReceivedUnscaledTime;
-                if (t1 <= t0) return GetWorldRot();
-                double renderTime = Time.unscaledTime - (t1 - t0);
-                if (renderTime <= t0) return Prev.GetWorldRot();
-                if (renderTime >= t1) return GetWorldRotAt(Math.Min(0.05, renderTime - t1));
-                double f = (renderTime - t0) / (t1 - t0);
-                return Quaternion.Slerp(Prev.GetWorldRot(), GetWorldRot(), (float)f);
+                if (Body == null) return GetWorldRot();
+                double renderTime = Time.unscaledTime - 0.1;
+                InterpolationTarget newer = null;
+                for (InterpolationTarget cur = this; cur != null; cur = cur.Prev)
+                {
+                    if (cur.ReceivedUnscaledTime <= renderTime)
+                    {
+                        if (newer == null) return cur.GetWorldRot();
+                        double span = newer.ReceivedUnscaledTime - cur.ReceivedUnscaledTime;
+                        if (span <= 0.0001) return newer.GetWorldRot();
+                        double f = (renderTime - cur.ReceivedUnscaledTime) / span;
+                        return Quaternion.Slerp(cur.GetWorldRot(), newer.GetWorldRot(), (float)f);
+                    }
+                    newer = cur;
+                }
+                return GetWorldRotAt(Math.Min(0.1, Math.Max(0.0, renderTime - ReceivedUnscaledTime)));
             }
 
             public Vector3d GetWorldPosAt(double dt) => Body != null ? (Body.position + Body.bodyTransform.rotation * (BodyRelPos + BodyRelVel * dt)) : (BodyRelPos + BodyRelVel * dt);
@@ -1711,21 +1724,6 @@ namespace KSPCoop.Client
                         v.protoVessel.orbitSnapShot = new OrbitSnapshot(v.orbit);
                     }
 
-                    // A loaded remote vessel is driven kinematically, so KSP recomputing its
-                    // orbit from the transform produced a second, garbage trajectory that
-                    // flickered against the packet orbit. Freeze the driver while loaded and
-                    // force one redraw of the packet orbit instead.
-                    if (v.loaded && v.orbitDriver != null
-                        && v.orbitDriver.updateMode != OrbitDriver.UpdateMode.IDLE)
-                    {
-                        v.orbitDriver.SetOrbitMode(OrbitDriver.UpdateMode.IDLE);
-                    }
-                    if (v.orbitDriver != null && v.orbitDriver.Renderer != null
-                        && v.orbitDriver.Renderer.drawMode != OrbitRendererBase.DrawMode.OFF)
-                    {
-                        v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.REDRAW_AND_RECALCULATE;
-                    }
-
                     if (!v.loaded && v.orbitDriver != null)
                     {
                         if (v.orbitDriver.referenceBody != body)
@@ -1907,8 +1905,17 @@ namespace KSPCoop.Client
                 Throttle = pkt.MainThrottle,
                 Situation = pkt.Situation
             };
-            if (prevTarget != null) prevTarget.Prev = null;
             newTarget.Prev = (hasPrev && prevTarget != null && prevTarget.Body == body) ? prevTarget : null;
+            int chainDepth = 0;
+            for (InterpolationTarget node = newTarget.Prev; node != null; node = node.Prev)
+            {
+                chainDepth++;
+                if (chainDepth >= 8)
+                {
+                    node.Prev = null;
+                    break;
+                }
+            }
             _interpCache[pkt.VesselId] = newTarget;
 
             // Snap immediately on very first telemetry packet if co-piloting so initial orientation & pos match
