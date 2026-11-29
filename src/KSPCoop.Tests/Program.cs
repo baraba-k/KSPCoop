@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.Sockets;
@@ -250,13 +250,13 @@ namespace KSPCoop.Tests
         {
             Console.WriteLine("\n--- Testing Chat, Ping, PlayerList & Body Name Serialization ---");
 
-            byte[] chatFramed = PacketSerializer.SerializeChatMessage("Алиса", "Привет, <b>мир</b>", false);
+            byte[] chatFramed = PacketSerializer.SerializeChatMessage("РђР»РёСЃР°", "РџСЂРёРІРµС‚, <b>РјРёСЂ</b>", false);
             using (var ms = new MemoryStream(chatFramed))
             {
                 NetPacket pkt = PacketSerializer.ReadFramedPacket(ms);
                 Assert(pkt != null && pkt.Type == PacketType.ChatMessage, "Chat Message Type Parsed");
                 PacketSerializer.DeserializeChatMessage(pkt.Payload, out string sender, out string text, out bool system);
-                Assert(sender == "Алиса" && text == "Привет, <b>мир</b>" && !system, "Chat Message Roundtrip");
+                Assert(sender == "РђР»РёСЃР°" && text == "РџСЂРёРІРµС‚, <b>РјРёСЂ</b>" && !system, "Chat Message Roundtrip");
             }
 
             long timestamp = DateTime.UtcNow.Ticks;
@@ -269,7 +269,7 @@ namespace KSPCoop.Tests
 
             var players = new List<PlayerInfo>
             {
-                new PlayerInfo { PlayerId = 1, PlayerName = "Алиса", PingMs = 87 },
+                new PlayerInfo { PlayerId = 1, PlayerName = "РђР»РёСЃР°", PingMs = 87 },
                 new PlayerInfo { PlayerId = 2, PlayerName = "Bob", PingMs = -1 }
             };
             using (var ms = new MemoryStream(PacketSerializer.SerializePlayerList(players)))
@@ -873,7 +873,7 @@ namespace KSPCoop.Tests
             Assert(hashEn == hashRu, "Checksum Identical Across en-US and ru-RU Cultures");
 
             // 2. G2 + K2 GZip compression & Cyrillic UTF-8 roundtrip
-            var bigText = new System.Text.StringBuilder("VESSEL { name = Восток-1 ");
+            var bigText = new System.Text.StringBuilder("VESSEL { name = Р’РѕСЃС‚РѕРє-1 ");
             for (int i = 0; i < 4000; i++)
                 bigText.Append("PART { name = fuelTankSmallFlat amount = 100 } ");
             bigText.Append("}");
@@ -881,7 +881,7 @@ namespace KSPCoop.Tests
             var vp = new VesselProtoPacket
             {
                 VesselId = "gzip-ship-1",
-                VesselName = "Восток-1",
+                VesselName = "Р’РѕСЃС‚РѕРє-1",
                 VesselType = "Ship",
                 ModifiedUtc = 100.0,
                 ProtoNodeText = rawProtoText
@@ -893,7 +893,7 @@ namespace KSPCoop.Tests
             {
                 NetPacket pkt = PacketSerializer.ReadFramedPacket(ms);
                 var unpacked = PacketSerializer.DeserializeVesselProto(pkt.Payload);
-                Assert(unpacked.VesselName == "Восток-1" && unpacked.ProtoNodeText == rawProtoText, "GZip Proto & Cyrillic UTF-8 Roundtrip Exact");
+                Assert(unpacked.VesselName == "Р’РѕСЃС‚РѕРє-1" && unpacked.ProtoNodeText == rawProtoText, "GZip Proto & Cyrillic UTF-8 Roundtrip Exact");
             }
 
             // 3. G1 DLC mismatch warning in HandshakeResponse
@@ -1259,7 +1259,7 @@ namespace KSPCoop.Tests
         {
             Console.WriteLine("\n--- Testing VesselScienceData Serialization Roundtrip ---");
 
-            Assert(PacketSerializer.ProtocolVersion == 10, "ProtocolVersion bumped to 10");
+            Assert(PacketSerializer.ProtocolVersion == 11, "ProtocolVersion bumped to 11");
             Assert((byte)PacketType.VesselScienceData == 29, "PacketType VesselScienceData == 29");
             Assert((byte)PacketType.VesselResourceData == 30, "PacketType VesselResourceData == 30");
 

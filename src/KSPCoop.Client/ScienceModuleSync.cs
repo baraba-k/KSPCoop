@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
@@ -77,7 +77,7 @@ namespace KSPCoop.Client
             if (_applyingRemote) return;
             if (HighLogic.LoadedScene != GameScenes.FLIGHT && HighLogic.LoadedScene != GameScenes.SPACECENTER
                 && HighLogic.LoadedScene != GameScenes.TRACKSTATION && HighLogic.LoadedScene != GameScenes.EDITOR) return;
-            if (HighLogic.CurrentGame == null || HighLogic.CurrentGame.Mode != Game.Modes.CAREER) return;
+            if (HighLogic.CurrentGame == null || (HighLogic.CurrentGame.Mode != Game.Modes.CAREER && HighLogic.CurrentGame.Mode != Game.Modes.SANDBOX)) return;
             if (FlightGlobals.Vessels == null) return;
 
             float now = Time.unscaledTime;
@@ -428,3 +428,4 @@ namespace KSPCoop.Client
         }
     }
 }
+

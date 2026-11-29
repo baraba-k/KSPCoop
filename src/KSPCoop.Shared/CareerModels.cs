@@ -6,6 +6,14 @@ using System.Text;
 
 namespace KSPCoop.Shared
 {
+    public enum CoopGameMode : byte
+    {
+        Career = 0,
+        Science = 1,
+        Sandbox = 2,
+        Unknown = 255
+    }
+
     public enum CareerDeltaType : byte
     {
         FundsChanged = 1,

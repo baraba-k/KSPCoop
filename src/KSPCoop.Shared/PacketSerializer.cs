@@ -25,7 +25,7 @@ namespace KSPCoop.Shared
     public static class PacketSerializer
     {
         public const int MaxPacketSize = 16 * 1024 * 1024; // 16 MB for full Career/Vessel ConfigNode snapshots
-        public const int ProtocolVersion = 10;
+        public const int ProtocolVersion = 11;
 
         public static byte[] FramePacket(PacketType type, Action<BinaryWriter> writePayload)
         {
@@ -85,7 +85,7 @@ namespace KSPCoop.Shared
 
         // --- Handshake & TimeSync ---
 
-        public static byte[] SerializeHandshakeRequest(string playerName, string password, int protocolVersion = ProtocolVersion, string dlcInfo = "")
+        public static byte[] SerializeHandshakeRequest(string playerName, string password, int protocolVersion = ProtocolVersion, string dlcInfo = "", CoopGameMode gameMode = CoopGameMode.Unknown)
         {
             return FramePacket(PacketType.HandshakeRequest, bw =>
             {
@@ -93,10 +93,17 @@ namespace KSPCoop.Shared
                 WriteString(bw, password);
                 bw.Write(protocolVersion);
                 WriteString(bw, dlcInfo);
+                bw.Write((byte)gameMode);
             });
         }
 
         public static void DeserializeHandshakeRequest(byte[] payload, out string playerName, out string password, out int protocolVersion, out string dlcInfo)
+        {
+            CoopGameMode ignored;
+            DeserializeHandshakeRequest(payload, out playerName, out password, out protocolVersion, out dlcInfo, out ignored);
+        }
+
+        public static void DeserializeHandshakeRequest(byte[] payload, out string playerName, out string password, out int protocolVersion, out string dlcInfo, out CoopGameMode gameMode)
         {
             using (var ms = new MemoryStream(payload))
             using (var br = new BinaryReader(ms, Encoding.UTF8))
@@ -105,10 +112,11 @@ namespace KSPCoop.Shared
                 password = ms.Position < ms.Length ? br.ReadString() : string.Empty;
                 protocolVersion = (ms.Position + 4 <= ms.Length) ? br.ReadInt32() : 0;
                 dlcInfo = ms.Position < ms.Length ? br.ReadString() : string.Empty;
+                gameMode = ms.Position < ms.Length ? (CoopGameMode)br.ReadByte() : CoopGameMode.Unknown;
             }
         }
 
-        public static byte[] SerializeHandshakeResponse(bool success, string message, int playerId, double serverUtc, float warpRate, int warpIndex, bool isPhysicsWarp)
+        public static byte[] SerializeHandshakeResponse(bool success, string message, int playerId, double serverUtc, float warpRate, int warpIndex, bool isPhysicsWarp, CoopGameMode gameMode = CoopGameMode.Unknown)
         {
             return FramePacket(PacketType.HandshakeResponse, bw =>
             {
@@ -119,10 +127,17 @@ namespace KSPCoop.Shared
                 bw.Write(warpRate);
                 bw.Write(warpIndex);
                 bw.Write(isPhysicsWarp);
+                bw.Write((byte)gameMode);
             });
         }
 
         public static void DeserializeHandshakeResponse(byte[] payload, out bool success, out string message, out int playerId, out double serverUtc, out float warpRate, out int warpIndex, out bool isPhysicsWarp)
+        {
+            CoopGameMode ignored;
+            DeserializeHandshakeResponse(payload, out success, out message, out playerId, out serverUtc, out warpRate, out warpIndex, out isPhysicsWarp, out ignored);
+        }
+
+        public static void DeserializeHandshakeResponse(byte[] payload, out bool success, out string message, out int playerId, out double serverUtc, out float warpRate, out int warpIndex, out bool isPhysicsWarp, out CoopGameMode gameMode)
         {
             using (var ms = new MemoryStream(payload))
             using (var br = new BinaryReader(ms, Encoding.UTF8))
@@ -134,6 +149,7 @@ namespace KSPCoop.Shared
                 warpRate = br.ReadSingle();
                 warpIndex = ms.Position < ms.Length ? br.ReadInt32() : 0;
                 isPhysicsWarp = ms.Position < ms.Length && br.ReadBoolean();
+                gameMode = ms.Position < ms.Length ? (CoopGameMode)br.ReadByte() : CoopGameMode.Unknown;
             }
         }
 

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
@@ -139,6 +139,7 @@ namespace KSPCoop.Client
         private int _reconnectAttempt;
         private float _reconnectAt;
         private bool _serverShutdownReceived;
+        private CoopGameMode _serverGameMode = CoopGameMode.Unknown;
         private string _localDlcInfo = string.Empty;
         private string _compatWarning = string.Empty;
         private float _lastLowFpsWarnUnscaledTime = -30f;
@@ -488,7 +489,7 @@ namespace KSPCoop.Client
 
             CareerSync.RefreshTrackedBaselines();
 
-            if (_hostNeedsInitialSeed && IsHosting && IsInCareerScene())
+            if (_hostNeedsInitialSeed && IsHosting && IsCareerSession())
             {
                 _hostNeedsInitialSeed = false;
                 EmbeddedServer.SeedInitialState(
@@ -541,11 +542,26 @@ namespace KSPCoop.Client
             }
         }
 
+        private CoopGameMode GetLocalGameMode()
+        {
+            if (HighLogic.CurrentGame == null) return CoopGameMode.Unknown;
+            if (HighLogic.CurrentGame.Mode == Game.Modes.SANDBOX) return CoopGameMode.Sandbox;
+            if (HighLogic.CurrentGame.Mode == Game.Modes.SCIENCE_SANDBOX) return CoopGameMode.Science;
+            if (HighLogic.CurrentGame.Mode == Game.Modes.CAREER) return CoopGameMode.Career;
+            return CoopGameMode.Unknown;
+        }
+
+        private bool IsCareerSession()
+        {
+            return HighLogic.CurrentGame != null && HighLogic.CurrentGame.Mode == Game.Modes.CAREER;
+        }
+
         private bool IsInCareerScene()
         {
             return HighLogic.LoadedScene != GameScenes.MAINMENU
                 && HighLogic.CurrentGame != null
-                && HighLogic.CurrentGame.Mode == Game.Modes.CAREER;
+                && (HighLogic.CurrentGame.Mode == Game.Modes.CAREER
+                    || HighLogic.CurrentGame.Mode == Game.Modes.SANDBOX);
         }
 
         private void EnterCoopCareerScene(string folderName)
@@ -558,11 +574,12 @@ namespace KSPCoop.Client
                 string saveDir = Path.Combine(KSPUtil.ApplicationRootPath, "saves", folderName);
                 Directory.CreateDirectory(saveDir);
 
-                GameParameters parameters = GameParameters.GetDefaultParameters(Game.Modes.CAREER, GameParameters.Preset.Normal);
+                Game.Modes mode = _serverGameMode == CoopGameMode.Sandbox ? Game.Modes.SANDBOX : Game.Modes.CAREER;
+                GameParameters parameters = GameParameters.GetDefaultParameters(mode, GameParameters.Preset.Normal);
                 HighLogic.SaveFolder = folderName;
                 HighLogic.CurrentGame = GamePersistence.CreateNewGame(
                     folderName,
-                    Game.Modes.CAREER,
+                    mode,
                     parameters,
                     "Squad/Flags/default",
                     GameScenes.SPACECENTER,
@@ -868,7 +885,7 @@ namespace KSPCoop.Client
                     ? "127.0.0.1"
                     : _hostBindIp.Trim();
 
-                Net.Connect(connectTarget, srv.BoundPort, _playerName, _hostPassword, _localDlcInfo);
+                Net.Connect(connectTarget, srv.BoundPort, _playerName, _hostPassword, _localDlcInfo, GetLocalGameMode());
                 _statusMessage = CoopL10n.Tr("STATUS_SERVER_BOUND", srv.BoundPort);
                 ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_SERVER_STARTED", srv.BoundPort), 4f, ScreenMessageStyle.UPPER_CENTER);
 
@@ -925,7 +942,9 @@ namespace KSPCoop.Client
                         out double serverUtc,
                         out float warpRate,
                         out int warpIndex,
-                        out bool isPhysicsWarp);
+                        out bool isPhysicsWarp,
+                        out CoopGameMode serverGameMode);
+                    _serverGameMode = serverGameMode;
 
                     if (!success)
                     {
@@ -987,7 +1006,7 @@ namespace KSPCoop.Client
 
                 case PacketType.CareerFullSnapshot:
                     var snap = PacketSerializer.DeserializeCareerSnapshot(pkt.Payload);
-                    if (IsInCareerScene() && !_transitioningToCareer)
+                    if (IsCareerSession() && !_transitioningToCareer)
                     {
                         CareerSync.ApplyRemoteSnapshot(snap);
                     }
@@ -999,7 +1018,7 @@ namespace KSPCoop.Client
 
                 case PacketType.CareerDelta:
                     var delta = PacketSerializer.DeserializeCareerDelta(pkt.Payload);
-                    if (IsInCareerScene() && !_transitioningToCareer)
+                    if (IsCareerSession() && !_transitioningToCareer)
                     {
                         CareerSync.ApplyRemoteDelta(delta);
                     }
@@ -1007,7 +1026,7 @@ namespace KSPCoop.Client
 
                 case PacketType.KerbalRosterSync:
                     var kerbals = PacketSerializer.DeserializeKerbalRoster(pkt.Payload);
-                    if (IsInCareerScene() && !_transitioningToCareer)
+                    if (IsCareerSession() && !_transitioningToCareer)
                     {
                         CareerSync.ApplyRemoteKerbalRoster(kerbals);
                     }
@@ -1203,7 +1222,7 @@ namespace KSPCoop.Client
             _statusMessage = CoopL10n.Tr("STATUS_RECONNECTING", Math.Max(1, _reconnectAttempt));
             try
             {
-                Net.Connect(_joinIp, port, _playerName, _joinPassword, _localDlcInfo);
+                Net.Connect(_joinIp, port, _playerName, _joinPassword, _localDlcInfo, GetLocalGameMode());
             }
             catch (Exception ex)
             {
@@ -1389,7 +1408,7 @@ namespace KSPCoop.Client
                 GUILayout.Label(CoopL10n.Tr("FRIEND_IPS"));
                 for (int i = 0; i < _localIps.Count; i++)
                 {
-                    GUILayout.Label($"  • {_localIps[i]}:{EmbeddedServer.BoundPort}");
+                    GUILayout.Label($"  вЂў {_localIps[i]}:{EmbeddedServer.BoundPort}");
                 }
                 GUILayout.Space(6);
                 DrawInlinePlayersSummary();
@@ -1476,7 +1495,7 @@ namespace KSPCoop.Client
             {
                 var p = _players[i];
                 string ping = p.PingMs >= 0 ? $" | {p.PingMs} ms" : string.Empty;
-                GUILayout.Label($"  • {p.PlayerName} [{CoopL10n.SceneName(p.SceneName)}]{ping}");
+                GUILayout.Label($"  вЂў {p.PlayerName} [{CoopL10n.SceneName(p.SceneName)}]{ping}");
             }
         }
 
@@ -1549,7 +1568,7 @@ namespace KSPCoop.Client
                     _statusMessage = CoopL10n.Tr("STATUS_CONNECTING");
                     try
                     {
-                        Net.Connect(_joinIp, port, _playerName, _joinPassword, _localDlcInfo);
+                        Net.Connect(_joinIp, port, _playerName, _joinPassword, _localDlcInfo, GetLocalGameMode());
                     }
                     catch (Exception ex)
                     {
@@ -1841,7 +1860,7 @@ namespace KSPCoop.Client
                 PlayerInfo p = _players[i];
                 string vesselDesc = string.IsNullOrEmpty(p.ActiveVesselName) ? "-" : $"{p.ActiveVesselName} ({CoopL10n.RoleName(p.RoleInActiveVessel)})";
                 string ping = p.PingMs >= 0 ? $" | {p.PingMs} ms" : string.Empty;
-                GUILayout.Label($"• <b>{p.PlayerName}</b> (ID {p.PlayerId}) | {CoopL10n.SceneName(p.SceneName)} | {vesselDesc}{ping}");
+                GUILayout.Label($"вЂў <b>{p.PlayerName}</b> (ID {p.PlayerId}) | {CoopL10n.SceneName(p.SceneName)} | {vesselDesc}{ping}");
 
                 if (p.PlayerId != Net.LocalPlayerId && !string.IsNullOrEmpty(p.ActiveVesselId))
                 {
@@ -1874,3 +1893,4 @@ namespace KSPCoop.Client
         }
     }
 }
+

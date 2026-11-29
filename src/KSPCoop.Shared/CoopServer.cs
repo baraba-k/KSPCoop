@@ -128,6 +128,7 @@ namespace KSPCoop.Shared
         public double AutoSaveSeconds { get; set; } = 30.0;
         public double DedupeRewardSeconds { get; set; } = 1.5;
         public int MaxPlayers { get; set; } = 8;
+        public CoopGameMode SessionGameMode { get; private set; } = CoopGameMode.Unknown;
         private volatile bool _stateDirty = false;
         private readonly List<(CareerDeltaType type, double amount, int playerId, DateTime utc)> _recentRewardDeltas =
             new List<(CareerDeltaType, double, int, DateTime)>();
@@ -682,7 +683,7 @@ namespace KSPCoop.Shared
 
         private void HandleHandshake(ClientSession session, byte[] payload)
         {
-            PacketSerializer.DeserializeHandshakeRequest(payload, out string name, out string password, out int clientProtocolVersion, out string dlcInfo);
+            PacketSerializer.DeserializeHandshakeRequest(payload, out string name, out string password, out int clientProtocolVersion, out string dlcInfo, out CoopGameMode clientGameMode);
 
             if (!string.IsNullOrWhiteSpace(name))
                 session.PlayerName = name.Trim();
@@ -708,6 +709,24 @@ namespace KSPCoop.Shared
                 SendTo(session, verFail);
                 try { session.Tcp?.Close(); } catch { }
                 return;
+            }
+
+            if (clientGameMode != CoopGameMode.Unknown)
+            {
+                lock (_stateLock)
+                {
+                    if (SessionGameMode == CoopGameMode.Unknown)
+                        SessionGameMode = clientGameMode;
+                    else if (clientGameMode != SessionGameMode)
+                    {
+                        Log($"Rejected connection from {session.PlayerName}: game mode {clientGameMode} != server {SessionGameMode}.");
+                        SendTo(session, PacketSerializer.SerializeHandshakeResponse(
+                            false, "Game mode mismatch. Use the same Career/Sandbox mode as the host.",
+                            0, 0, 1f, 0, false, SessionGameMode));
+                        try { session.Tcp?.Close(); } catch { }
+                        return;
+                    }
+                }
             }
 
             // Verify optional password
@@ -752,10 +771,12 @@ namespace KSPCoop.Shared
                     ServerUtc,
                     _warpManager.CurrentWarpRate,
                     _warpManager.CurrentWarpIndex,
-                    _warpManager.IsPhysicsWarp);
+                    _warpManager.IsPhysicsWarp,
+                    SessionGameMode);
                 SendTo(session, resp);
 
-                SendTo(session, PacketSerializer.SerializeCareerSnapshot(Career));
+                if (SessionGameMode != CoopGameMode.Sandbox)
+                    SendTo(session, PacketSerializer.SerializeCareerSnapshot(Career));
 
                 foreach (var vp in _protoVessels.Values)
                 {
@@ -901,6 +922,7 @@ namespace KSPCoop.Shared
 
         private void HandleInitialCareerUpload(ClientSession session, byte[] payload)
         {
+            if (SessionGameMode == CoopGameMode.Sandbox) return;
             var uploaded = PacketSerializer.DeserializeCareerSnapshot(payload);
             lock (_stateLock)
             {
@@ -917,6 +939,7 @@ namespace KSPCoop.Shared
 
         private void HandleCareerDelta(ClientSession session, byte[] payload)
         {
+            if (SessionGameMode == CoopGameMode.Sandbox) return;
             var delta = PacketSerializer.DeserializeCareerDelta(payload);
             lock (_stateLock)
             {
@@ -1078,6 +1101,7 @@ namespace KSPCoop.Shared
 
         private void HandleCareerChecksum(ClientSession session, byte[] payload)
         {
+            if (SessionGameMode == CoopGameMode.Sandbox) return;
             string clientHash;
             long clientRev;
             using (var ms = new MemoryStream(payload))

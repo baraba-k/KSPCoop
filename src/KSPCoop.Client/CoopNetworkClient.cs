@@ -35,7 +35,7 @@ namespace KSPCoop.Client
         public event Action<string> OnDisconnected;
         public event Action<string> OnConnectError;
 
-        public void Connect(string host, int port, string playerName, string password = "", string dlcInfo = "")
+        public void Connect(string host, int port, string playerName, string password = "", string dlcInfo = "", CoopGameMode gameMode = CoopGameMode.Unknown)
         {
             Disconnect();
             int myGen = Interlocked.Increment(ref _connectionGen);
@@ -101,7 +101,7 @@ namespace KSPCoop.Client
                     _readThread = new Thread(() => ReadLoop(myGen)) { IsBackground = true, Name = "KSPCoop-NetRead" };
                     _readThread.Start();
 
-                    Send(PacketSerializer.SerializeHandshakeRequest(LocalPlayerName, targetPass, PacketSerializer.ProtocolVersion, targetDlc));
+                    Send(PacketSerializer.SerializeHandshakeRequest(LocalPlayerName, targetPass, PacketSerializer.ProtocolVersion, targetDlc, gameMode));
                 }
                 catch (SocketException sex)
                 {
