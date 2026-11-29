@@ -1408,7 +1408,7 @@ namespace KSPCoop.Client
                 GUILayout.Label(CoopL10n.Tr("FRIEND_IPS"));
                 for (int i = 0; i < _localIps.Count; i++)
                 {
-                    GUILayout.Label($"  вЂў {_localIps[i]}:{EmbeddedServer.BoundPort}");
+                    GUILayout.Label($"  - {_localIps[i]}:{EmbeddedServer.BoundPort}");
                 }
                 GUILayout.Space(6);
                 DrawInlinePlayersSummary();
@@ -1495,7 +1495,7 @@ namespace KSPCoop.Client
             {
                 var p = _players[i];
                 string ping = p.PingMs >= 0 ? $" | {p.PingMs} ms" : string.Empty;
-                GUILayout.Label($"  вЂў {p.PlayerName} [{CoopL10n.SceneName(p.SceneName)}]{ping}");
+                GUILayout.Label($"  - {p.PlayerName} [{CoopL10n.SceneName(p.SceneName)}]{ping}");
             }
         }
 
@@ -1860,7 +1860,7 @@ namespace KSPCoop.Client
                 PlayerInfo p = _players[i];
                 string vesselDesc = string.IsNullOrEmpty(p.ActiveVesselName) ? "-" : $"{p.ActiveVesselName} ({CoopL10n.RoleName(p.RoleInActiveVessel)})";
                 string ping = p.PingMs >= 0 ? $" | {p.PingMs} ms" : string.Empty;
-                GUILayout.Label($"вЂў <b>{p.PlayerName}</b> (ID {p.PlayerId}) | {CoopL10n.SceneName(p.SceneName)} | {vesselDesc}{ping}");
+                GUILayout.Label($"- <b>{p.PlayerName}</b> (ID {p.PlayerId}) | {CoopL10n.SceneName(p.SceneName)} | {vesselDesc}{ping}");
 
                 if (p.PlayerId != Net.LocalPlayerId && !string.IsNullOrEmpty(p.ActiveVesselId))
                 {

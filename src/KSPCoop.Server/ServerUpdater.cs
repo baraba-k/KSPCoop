@@ -15,7 +15,7 @@ namespace KSPCoop.Server
     /// </summary>
     internal sealed class ServerUpdater
     {
-        public const string CurrentVersion = "1.5.1";
+        public const string CurrentVersion = "1.5.2";
 
         private const string UserAgent = "KSPCoop-Server-Updater/1.0";
         private readonly string _repo;
@@ -295,3 +295,4 @@ namespace KSPCoop.Server
         }
     }
 }
+

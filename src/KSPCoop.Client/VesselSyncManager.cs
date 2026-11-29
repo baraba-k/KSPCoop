@@ -189,10 +189,18 @@ namespace KSPCoop.Client
             _lastOwnedVesselId = string.Empty;
             _lastScienceSig = null;
             _stateSequenceNumber = 0;
-            if (FlightGlobals.ActiveVessel != null)
+            try
             {
-                SetVesselPartsKinematic(FlightGlobals.ActiveVessel, false);
+                Vessel active = SafeActiveVessel();
+                if (active != null) SetVesselPartsKinematic(active, false);
             }
+            catch { }
+        }
+
+        private static Vessel SafeActiveVessel()
+        {
+            try { return FlightGlobals.ActiveVessel; }
+            catch { return null; }
         }
 
         private static Vessel FindVesselByGuid(Guid guid)
@@ -4480,19 +4488,23 @@ namespace KSPCoop.Client
 
         private void OnVesselDestroyed(Vessel v)
         {
-            if (_applyingRemote || _isSceneTransitioning || !_net.IsConnected || v == null) return;
-            if (HighLogic.LoadedScene != GameScenes.FLIGHT) return;
-            if (Time.unscaledTime < _dockSuppressUntil) return;
-            string vid = v.id.ToString();
-            if (IsActingAsCoPilotOn(vid) || IsRecentlyRemoved(vid)) return;
-
-            // Remove if destroyed in flight and we own it!
-            if ((v.state == Vessel.State.DEAD || v == FlightGlobals.ActiveVessel) && HasAuthority(vid) && IsSyncableVesselType(v.vesselType))
+            try
             {
-                _localEvaVids.Remove(vid);
-                ForgetLocalVessel(vid);
-                SendRemoveById(vid, isDestroyed: v.vesselType != VesselType.EVA);
+                if (_applyingRemote || _isSceneTransitioning || _net == null || !_net.IsConnected || v == null) return;
+                if (HighLogic.LoadedScene != GameScenes.FLIGHT) return;
+                if (Time.unscaledTime < _dockSuppressUntil) return;
+                string vid = v.id.ToString();
+                if (IsActingAsCoPilotOn(vid) || IsRecentlyRemoved(vid)) return;
+
+                Vessel active = SafeActiveVessel();
+                if ((v.state == Vessel.State.DEAD || (active != null && v == active)) && HasAuthority(vid) && IsSyncableVesselType(v.vesselType))
+                {
+                    _localEvaVids.Remove(vid);
+                    ForgetLocalVessel(vid);
+                    SendRemoveById(vid, isDestroyed: v.vesselType != VesselType.EVA);
+                }
             }
+            catch { }
         }
 
         private static void DedupeVesselsByGuid()
