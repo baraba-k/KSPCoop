@@ -103,7 +103,7 @@ namespace KSPCoop.Client
 
                 if (_serverWarpRate > 1f && _latestWarpState != null && !_latestWarpState.IsPhysicsWarp)
                 {
-                    bool inAtmo = active.situation == Vessel.Situations.FLYING || active.situation == Vessel.Situations.SUB_ORBITAL;
+                    bool inAtmo = IsInAtmosphere(active);
                     bool nearRemote = IsAnyRemoteVesselWithin != null && IsAnyRemoteVesselWithin(2500.0);
                     double timeToSoi = active.orbit != null ? (active.orbit.EndUT - Planetarium.GetUniversalTime()) : double.MaxValue;
                     bool nearSoi = active.orbit != null
@@ -188,6 +188,13 @@ namespace KSPCoop.Client
             }
         }
 
+        private static bool IsInAtmosphere(Vessel vessel)
+        {
+            if (vessel == null || vessel.mainBody == null || !vessel.mainBody.atmosphere) return false;
+            if (double.IsNaN(vessel.altitude)) return false;
+            return vessel.altitude < vessel.mainBody.atmosphereDepth;
+        }
+
         public void ProposeWarp(int targetIndex, bool isPhysics)
         {
             if (!_net.IsConnected) return;
@@ -195,7 +202,7 @@ namespace KSPCoop.Client
             // Block proposing standard on-rails warp if local vessel is in atmosphere
             if (!isPhysics && targetIndex > 0)
             {
-                if (FlightGlobals.ActiveVessel != null && (FlightGlobals.ActiveVessel.situation == Vessel.Situations.FLYING || FlightGlobals.ActiveVessel.situation == Vessel.Situations.SUB_ORBITAL))
+                if (IsInAtmosphere(FlightGlobals.ActiveVessel))
                 {
                     ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_ATMO_WARP_BLOCKED"), 4f, ScreenMessageStyle.UPPER_CENTER);
                     return;
@@ -243,7 +250,7 @@ namespace KSPCoop.Client
                     if (state.VotesRequired > 1)
                     {
                         // Auto-reject if proposing standard warp while local vessel is in atmosphere, docking (<200m), or near SOI transition!
-                        bool inAtmo = FlightGlobals.ActiveVessel != null && (FlightGlobals.ActiveVessel.situation == Vessel.Situations.FLYING || FlightGlobals.ActiveVessel.situation == Vessel.Situations.SUB_ORBITAL);
+                        bool inAtmo = IsInAtmosphere(FlightGlobals.ActiveVessel);
                         bool nearDock = IsAnyRemoteVesselWithin != null && IsAnyRemoteVesselWithin(200.0);
                         double voteTimeToSoi = FlightGlobals.ActiveVessel?.orbit != null ? (FlightGlobals.ActiveVessel.orbit.EndUT - Planetarium.GetUniversalTime()) : double.MaxValue;
                         bool nearSoi = FlightGlobals.ActiveVessel?.orbit != null

@@ -1377,7 +1377,7 @@ namespace KSPCoop.Shared
                         {
                             if (_vesselStates.TryGetValue(client.ActiveVesselId, out var vs))
                             {
-                                if (vs.Situation == "FLYING" || vs.Situation == "SUB_ORBITAL")
+                                if (vs.Situation == "FLYING")
                                 {
                                     someoneInAtmo = true;
                                     inAtmoPlayerName = client.PlayerName;

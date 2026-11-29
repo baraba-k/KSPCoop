@@ -1534,9 +1534,10 @@ namespace KSPCoop.Client
                 EnsureRemoteDiscovered(v);
             }
             bool isFlightOrOrbit = sit == Vessel.Situations.FLYING || sit == Vessel.Situations.SUB_ORBITAL || sit == Vessel.Situations.ORBITING || sit == Vessel.Situations.ESCAPING;
-            bool addedRenderer = EnsureOrbitRenderer(v);
+            bool remoteDebris = v.vesselType == VesselType.Debris && pkt.OwnerPlayerId != _net.LocalPlayerId;
+            bool addedRenderer = EnsureOrbitRenderer(v, !remoteDebris);
             ApplyRemoteOrbitColor(v, pkt.OwnerPlayerId);
-            if (v.vesselType == VesselType.Debris || v.vesselType == VesselType.EVA)
+            if (v.vesselType == VesselType.EVA || remoteDebris)
             {
                 if (v.orbitDriver?.Renderer != null)
                     v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.OFF;
@@ -3066,22 +3067,36 @@ namespace KSPCoop.Client
             renderer.SetColor(color);
         }
 
-        private static bool EnsureOrbitRenderer(Vessel v)
+        private static bool EnsureOrbitRenderer(Vessel v, bool allowDebrisMap = false)
         {
             if (v == null || !IsSyncableVesselType(v.vesselType)) return false;
-            // Debris and EVA should never add a map trajectory line. A synced booster
-            // otherwise appears as an unwanted third orbit line.
-            if (v.vesselType == VesselType.Debris || v.vesselType == VesselType.EVA)
+
+            // EVA never gets a second map line. Debris gets one only when it belongs to
+            // the local player: remote boosters used to add an unwanted third trajectory.
+            bool mapAllowed = v.vesselType != VesselType.EVA
+                && (v.vesselType != VesselType.Debris || allowDebrisMap);
+            if (!mapAllowed)
             {
                 if (v.orbitDriver?.Renderer != null)
                     v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.OFF;
                 return false;
             }
+
+            bool isFlightOrOrbit = v.situation == Vessel.Situations.FLYING
+                || v.situation == Vessel.Situations.SUB_ORBITAL
+                || v.situation == Vessel.Situations.ORBITING
+                || v.situation == Vessel.Situations.ESCAPING;
+
             // KSP may already have attached a renderer to the OrbitDriver even when the
             // Vessel.orbitRenderer property reads null. Adding another one drew a second
             // trajectory line for the same ship.
-            if (v.orbitRenderer != null) return false;
-            if (v.orbitDriver != null && v.orbitDriver.Renderer != null) return false;
+            if (v.orbitRenderer != null || (v.orbitDriver != null && v.orbitDriver.Renderer != null))
+            {
+                var renderer = v.orbitRenderer ?? v.orbitDriver?.Renderer;
+                if (isFlightOrOrbit && renderer != null && renderer.drawMode == OrbitRendererBase.DrawMode.OFF)
+                    renderer.drawMode = OrbitRendererBase.DrawMode.REDRAW_AND_RECALCULATE;
+                return false;
+            }
             if (MapView.fetch != null)
             {
                 try
@@ -3401,8 +3416,8 @@ namespace KSPCoop.Client
                     EnsureRemoteDiscovered(existing);
                     if (existing.loaded) EnsureRemoteVesselVisible(existing);
                     TuneVesselRanges(existing);
-                    EnsureOrbitRenderer(existing);
                     _authorities.TryGetValue(protoPkt.VesselId, out int existingOwner);
+                    EnsureOrbitRenderer(existing, existingOwner == _net.LocalPlayerId);
                     ApplyRemoteOrbitColor(existing, existingOwner);
                     if (HighLogic.LoadedScene == GameScenes.TRACKSTATION && partCountChanged)
                     {
@@ -3591,8 +3606,8 @@ namespace KSPCoop.Client
                         EnsureRemoteDiscovered(newV);
                         if (newV.loaded) EnsureRemoteVesselVisible(newV);
 
-                        EnsureOrbitRenderer(newV);
                         _authorities.TryGetValue(protoPkt.VesselId, out int newOwner);
+                        EnsureOrbitRenderer(newV, newOwner == _net.LocalPlayerId);
                         ApplyRemoteOrbitColor(newV, newOwner);
 
                         // Initialize world CoMD immediately so unloaded vessel icons never appear at planet center
@@ -3648,7 +3663,7 @@ namespace KSPCoop.Client
             "scaledTargets",
             BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
 
-        private static void RefreshTrackingStationList(Vessel newlyAdded = null)
+        private void RefreshTrackingStationList(Vessel newlyAdded = null)
         {
             if (HighLogic.LoadedScene != GameScenes.TRACKSTATION) return;
             var st = KSP.UI.Screens.SpaceTracking.Instance;
@@ -3661,7 +3676,11 @@ namespace KSPCoop.Client
                 {
                     for (int i = 0; i < FlightGlobals.Vessels.Count; i++)
                     {
-                        EnsureOrbitRenderer(FlightGlobals.Vessels[i]);
+                        Vessel scanned = FlightGlobals.Vessels[i];
+                        if (scanned == null) continue;
+                        string scannedId = scanned.id.ToString();
+                        bool allowDebrisMap = !IsRemoteOwned(scannedId) && !_remoteOwners.ContainsKey(scannedId);
+                        EnsureOrbitRenderer(scanned, allowDebrisMap);
                     }
                 }
 

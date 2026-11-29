@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using Contracts;
 using KSPCoop.Shared;
 using UnityEngine;
@@ -23,6 +24,9 @@ namespace KSPCoop.Client
         private readonly Dictionary<string, float> _pendingFacilityLevels = new Dictionary<string, float>();
         private readonly HashSet<string> _lastTrackedTechs = new HashSet<string>();
         private readonly Dictionary<string, string> _lastTrackedContractStates = new Dictionary<string, string>();
+        private bool _contractArchiveFlushPending;
+        private static MethodInfo _updateContractsMethod;
+        private static bool _updateContractsMethodSearched;
         private string _lastTrackedKerbalHash = string.Empty;
         private readonly HashSet<string> _completedMilestones = new HashSet<string>();
         private bool _editorCrewSanitizePending;
@@ -130,6 +134,7 @@ namespace KSPCoop.Client
 
         public void Update()
         {
+            if (_contractArchiveFlushPending) FlushCompletedContracts();
             if (!_editorCrewSanitizePending) return;
             if (HighLogic.LoadedSceneIsEditor == false)
             {
@@ -150,6 +155,7 @@ namespace KSPCoop.Client
             _lastTrackedFacilities.Clear();
             _lastTrackedTechs.Clear();
             _lastTrackedContractStates.Clear();
+            _contractArchiveFlushPending = false;
             _completedMilestones.Clear();
             _lastTrackedKerbalHash = string.Empty;
         }
@@ -349,7 +355,10 @@ namespace KSPCoop.Client
                         if (c.ContractState == Contract.State.Active)
                             SendContractDelta(c, CareerDeltaType.ContractAccepted);
                         else if (c.ContractState == Contract.State.Completed)
+                        {
+                            _contractArchiveFlushPending = true;
                             SendContractDelta(c, CareerDeltaType.ContractCompleted);
+                        }
                         else if (c.ContractState == Contract.State.Failed || c.ContractState == Contract.State.Cancelled)
                             SendContractDelta(c, CareerDeltaType.ContractFailedOrCancelled);
                     }
@@ -769,8 +778,14 @@ namespace KSPCoop.Client
             {
                 if (cr.State == "Active" && existing.ContractState == Contract.State.Offered)
                     existing.Accept();
-                else if (cr.State == "Completed" && existing.ContractState != Contract.State.Completed)
-                    existing.Complete();
+                else if (cr.State == "Completed")
+                {
+                    if (existing.ContractState == Contract.State.Offered)
+                        existing.Accept();
+                    if (existing.ContractState == Contract.State.Active)
+                        existing.Complete();
+                    _contractArchiveFlushPending = true;
+                }
                 else if ((cr.State == "Failed" || cr.State == "Cancelled") && existing.ContractState == Contract.State.Active)
                     existing.Fail();
                 return;
@@ -1034,8 +1049,42 @@ namespace KSPCoop.Client
             }));
         }
 
+        private void FlushCompletedContracts()
+        {
+            _contractArchiveFlushPending = false;
+            ContractSystem system = ContractSystem.Instance;
+            if (system?.Contracts == null || system.ContractsFinished == null) return;
+
+            if (!_updateContractsMethodSearched)
+            {
+                _updateContractsMethodSearched = true;
+                _updateContractsMethod = typeof(ContractSystem).GetMethod(
+                    "UpdateContracts", BindingFlags.Instance | BindingFlags.NonPublic);
+            }
+            if (_updateContractsMethod != null)
+            {
+                try { _updateContractsMethod.Invoke(system, null); }
+                catch { }
+            }
+
+            // Fallback: move any finished contract that is still sitting in the active list.
+            for (int i = system.Contracts.Count - 1; i >= 0; i--)
+            {
+                Contract c = system.Contracts[i];
+                if (c == null || !c.IsFinished()) continue;
+                try { c.Unregister(); } catch { }
+                system.Contracts.RemoveAt(i);
+                if (!system.ContractsFinished.Contains(c))
+                    system.ContractsFinished.Add(c);
+            }
+        }
+
         private void OnContractAccepted(Contract c) => SendContractDelta(c, CareerDeltaType.ContractAccepted);
-        private void OnContractCompleted(Contract c) => SendContractDelta(c, CareerDeltaType.ContractCompleted);
+        private void OnContractCompleted(Contract c)
+        {
+            _contractArchiveFlushPending = true;
+            SendContractDelta(c, CareerDeltaType.ContractCompleted);
+        }
         private void OnContractFailed(Contract c) => SendContractDelta(c, CareerDeltaType.ContractFailedOrCancelled);
         private void OnContractCancelled(Contract c) => SendContractDelta(c, CareerDeltaType.ContractFailedOrCancelled);
 
