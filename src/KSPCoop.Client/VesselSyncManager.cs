@@ -132,8 +132,62 @@ namespace KSPCoop.Client
             }
         }
 
+        private class RemoteInterpState
+        {
+            public InterpolationTarget Current;
+            public InterpolationTarget Target;
+            public readonly Queue<InterpolationTarget> Queue = new Queue<InterpolationTarget>();
+            public float Frame = 1f;
+            public double Duration = 0.05;
+
+            public void Enqueue(InterpolationTarget t)
+            {
+                if (Current == null)
+                {
+                    Current = t;
+                    Target = t;
+                    Frame = 1f;
+                    return;
+                }
+                Queue.Enqueue(t);
+                while (Queue.Count > 8) Queue.Dequeue();
+            }
+
+            public bool TryGetInterpolated(out Vector3d pos, out Quaternion rot)
+            {
+                pos = Vector3d.zero;
+                rot = Quaternion.identity;
+                if (Target == null) return false;
+
+                if (Frame >= 1f && Queue.Count > 0)
+                {
+                    Current = Target;
+                    Target = Queue.Dequeue();
+                    Duration = Target.PacketUt - Current.PacketUt;
+                    if (Duration <= 0.001 || Duration > 1.0) Duration = 0.05;
+                    if (Queue.Count > 3) Duration *= 0.6;
+                    Frame = 0f;
+                }
+
+                if (Frame >= 1f)
+                {
+                    pos = Target.GetWorldPos();
+                    rot = Target.GetWorldRot();
+                    return true;
+                }
+
+                Frame = Mathf.Clamp01(Frame + (float)(Time.fixedDeltaTime / Math.Max(0.001, Duration)));
+                pos = Vector3d.Lerp(Current.GetWorldPos(), Target.GetWorldPos(), Frame);
+                rot = Quaternion.Slerp(Current.GetWorldRot(), Target.GetWorldRot(), Frame);
+                return true;
+            }
+        }
+
         private readonly Dictionary<string, InterpolationTarget> _interpCache =
             new Dictionary<string, InterpolationTarget>();
+
+        private readonly Dictionary<string, RemoteInterpState> _interpStates =
+            new Dictionary<string, RemoteInterpState>();
 
         private readonly HashSet<string> _authorityRequested = new HashSet<string>();
         private readonly List<string> _protoFlushScratch = new List<string>();
@@ -213,6 +267,7 @@ namespace KSPCoop.Client
             _lastSentSituation.Clear();
             _lastOrbitSync.Clear();
             _interpCache.Clear();
+            _interpStates.Clear();
             _authorityRequested.Clear();
             _lastEmptyResourceCount.Clear();
             _recentlyRemovedUntil.Clear();
@@ -1918,6 +1973,13 @@ namespace KSPCoop.Client
             }
             _interpCache[pkt.VesselId] = newTarget;
 
+            if (!_interpStates.TryGetValue(pkt.VesselId, out RemoteInterpState interp))
+            {
+                interp = new RemoteInterpState();
+                _interpStates[pkt.VesselId] = interp;
+            }
+            interp.Enqueue(newTarget);
+
             // Snap immediately on very first telemetry packet if co-piloting so initial orientation & pos match
             if (firstPacket && isCoPilot && HighLogic.LoadedScene == GameScenes.FLIGHT && v.loaded)
             {
@@ -2299,8 +2361,14 @@ namespace KSPCoop.Client
                 }
 
                 // Bounded velocity and angular-velocity prediction from packet timestamp (eliminates rotation & position sawtooth!)
-                Vector3d targetWorldPos = t.GetRenderWorldPos();
-                Quaternion targetWorldRot = t.GetRenderWorldRot();
+                Vector3d targetWorldPos;
+                Quaternion targetWorldRot;
+                if (!_interpStates.TryGetValue(vid, out RemoteInterpState interp)
+                    || !interp.TryGetInterpolated(out targetWorldPos, out targetWorldRot))
+                {
+                    targetWorldPos = t.GetWorldPos();
+                    targetWorldRot = t.GetWorldRot();
+                }
                 Vector3 targetWorldAngVel = t.GetWorldAngVel();
                 Vector3d targetWorldVel = t.GetWorldRbVel(targetWorldPos);
 
