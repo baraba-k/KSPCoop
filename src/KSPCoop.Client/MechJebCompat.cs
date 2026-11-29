@@ -19,7 +19,12 @@ namespace KSPCoop.Client
 
         public static void Update(VesselSyncManager vesselSync)
         {
-            if (vesselSync == null || FlightGlobals.Vessels == null) return;
+            if (vesselSync == null) return;
+            if (HighLogic.LoadedScene != GameScenes.FLIGHT) return;
+            List<Vessel> vessels;
+            try { vessels = FlightGlobals.Vessels; }
+            catch { return; }
+            if (vessels == null) return;
             if (_coreType == null)
             {
                 if (Time.unscaledTime < _nextTypeSearchAt) return;
@@ -43,9 +48,9 @@ namespace KSPCoop.Client
             }
             if (_coreType == null || _deactivateControl == null) return;
 
-            for (int vi = 0; vi < FlightGlobals.Vessels.Count; vi++)
+            for (int vi = 0; vi < vessels.Count; vi++)
             {
-                Vessel vessel = FlightGlobals.Vessels[vi];
+                Vessel vessel = vessels[vi];
                 if (vessel == null || vessel.parts == null) continue;
                 string vesselId = vessel.id.ToString();
                 bool allowed = vesselSync.HasAuthority(vesselId)

@@ -1817,7 +1817,8 @@ namespace KSPCoop.Client
             // However, a fresh EVA Kerbal / a vessel whose very first packet was saved at (0,0,0)
             // must be allowed to resync: otherwise every subsequent correct packet looks like a
             // 600km "jump" and gets discarded forever, leaving the Kerbal invisible at the origin.
-            if (!firstPacket && prevTarget != null && prevTarget.Body == body)
+            bool highWarpActive = TimeWarp.fetch != null && TimeWarp.CurrentRate > 1f && TimeWarp.WarpMode == TimeWarp.Modes.HIGH;
+            if (!highWarpActive && !firstPacket && prevTarget != null && prevTarget.Body == body)
             {
                 float age = Time.unscaledTime - prevTarget.ReceivedUnscaledTime;
                 if (age >= 0f && age < 2.0f)
@@ -2543,8 +2544,18 @@ namespace KSPCoop.Client
                     }
                 }
 
+                double visDist = -1.0;
+                try
+                {
+                    Vessel visActive = FlightGlobals.ActiveVessel;
+                    if (visActive != null && v.mainBody == visActive.mainBody)
+                        visDist = (v.GetWorldPos3D() - visActive.GetWorldPos3D()).magnitude;
+                }
+                catch { }
+                float farClip = Camera.main != null ? Camera.main.farClipPlane : -1f;
+
                 CoopDiagnostics.Throttled($"vessel_vis_{v.id}", 5f, "Visible", 0, v.id.ToString(),
-                    $"Remote vessel visible: loaded={v.loaded} packed={v.packed} parts={v.parts.Count} packedParts={packedParts} root={(v.rootPart != null && v.rootPart.gameObject != null && v.rootPart.gameObject.activeSelf)} activeInHierarchy={v.gameObject.activeInHierarchy}");
+                    $"Remote vessel visible: loaded={v.loaded} packed={v.packed} parts={v.parts.Count} packedParts={packedParts} root={(v.rootPart != null && v.rootPart.gameObject != null && v.rootPart.gameObject.activeSelf)} activeInHierarchy={v.gameObject.activeInHierarchy} dist={visDist:F0}m farClip={farClip:F0}m");
             }
             catch (Exception ex)
             {
