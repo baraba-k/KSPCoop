@@ -138,11 +138,16 @@ namespace KSPCoop.Client
             if (_coPilotVesselId == vesselId) SetCoPilotTarget(string.Empty);
             _interpCache.Remove(vesselId);
             _lastVisibleCheck.Remove(vesselId);
+            _remoteCollisionPairs.Remove(vesselId);
         }
 
         private float _lastDebrisSendUnscaledTime = 0f;
         private float _lastDedupeTime = 0f;
         private readonly Dictionary<string, float> _lastVisibleCheck = new Dictionary<string, float>();
+        // Pose-driven remote ships remain kinematic. Their colliders must not transfer
+        // impulses to the locally simulated ship while the models overlap.
+        private readonly Dictionary<string, (string activeVesselId, bool ignored)> _remoteCollisionPairs =
+            new Dictionary<string, (string, bool)>();
         private long _stateSequenceNumber = 0;
 
         public void ResetSessionState()
@@ -173,6 +178,7 @@ namespace KSPCoop.Client
             _forceProtoSyncVids.Clear();
             _localEvaVids.Clear();
             _lastVisibleCheck.Clear();
+            _remoteCollisionPairs.Clear();
             _lastLocalReadyVid = string.Empty;
             _lastOwnedVesselId = string.Empty;
             _lastScienceSig = null;
@@ -2058,13 +2064,18 @@ namespace KSPCoop.Client
                         TuneVesselRanges(v, true);
                         v.Load();
                         if (v.precalc != null) v.precalc.enabled = true;
-                        if (v.loaded) EnsureRemoteVesselVisible(v);
+                        if (v.loaded)
+                        {
+                            SetRemoteCollisionIsolation(v, activeVessel, true);
+                            EnsureRemoteVesselVisible(v);
+                        }
                         SetVesselWorldPose(v, loadPos, t.GetWorldRot());
                     }
                     catch { }
                 }
                 if (!v.loaded) continue;
                 if (v.precalc != null && !v.precalc.enabled) v.precalc.enabled = true;
+                SetRemoteCollisionIsolation(v, activeVessel, true);
                 if (!isActive) TuneVesselRanges(v, true);
                 if (!isActive)
                 {
@@ -2226,6 +2237,7 @@ namespace KSPCoop.Client
                     v.SetWorldVelocity(targetWorldVel);
                     if (t.Situation == "LANDED" || t.Situation == "PRELAUNCH")
                         v.Landed = true;
+                    DriveRemoteEvaAnimation(v, t);
                     EnsureRemoteEvaVisible(v, distMeters);
                     continue;
                 }
@@ -2238,6 +2250,7 @@ namespace KSPCoop.Client
                 if (dockingActive)
                 {
                     // During docking magnet capture (<15m), keep dynamic rigidbodies so docking ports couple cleanly
+                    SetRemoteCollisionIsolation(v, activeVessel, false);
                     v.gravityMultiplier = 1.0;
                     SetVesselPartsKinematic(v, false);
                     if (v.rootPart != null && v.rootPart.rb != null && !v.rootPart.rb.isKinematic)
@@ -2267,6 +2280,114 @@ namespace KSPCoop.Client
                 v.ctrlState.mainThrottle = t.Throttle;
                 DriveRemoteEngineEffects(v, t.Throttle, v.currentStage);
             }
+        }
+
+        private void SetRemoteCollisionIsolation(Vessel remote, Vessel active, bool ignore)
+        {
+            if (remote == null || active == null || remote == active || !remote.loaded || !active.loaded)
+                return;
+
+            string remoteId = remote.id.ToString();
+            string activeId = active.id.ToString();
+            if (_remoteCollisionPairs.TryGetValue(remoteId, out var previous))
+            {
+                if (previous.activeVesselId == activeId && previous.ignored == ignore)
+                    return;
+
+                // The player may have switched vessels while a remote craft stayed loaded.
+                // Restore the old pair before isolating the new active vessel.
+                if (previous.activeVesselId != activeId
+                    && Guid.TryParse(previous.activeVesselId, out Guid oldActiveId))
+                {
+                    Vessel oldActive = FindVesselByGuid(oldActiveId);
+                    if (oldActive != null)
+                        SetColliderPairsIgnored(remote, oldActive, false);
+                }
+            }
+
+            SetColliderPairsIgnored(remote, active, ignore);
+            _remoteCollisionPairs[remoteId] = (activeId, ignore);
+        }
+
+        private static void SetColliderPairsIgnored(Vessel first, Vessel second, bool ignore)
+        {
+            if (first == null || second == null) return;
+            Collider[] firstColliders = first.GetComponentsInChildren<Collider>(true);
+            Collider[] secondColliders = second.GetComponentsInChildren<Collider>(true);
+            for (int i = 0; i < firstColliders.Length; i++)
+            {
+                Collider a = firstColliders[i];
+                if (a == null) continue;
+                for (int j = 0; j < secondColliders.Length; j++)
+                {
+                    Collider b = secondColliders[j];
+                    if (b != null) Physics.IgnoreCollision(a, b, ignore);
+                }
+            }
+        }
+
+        private static readonly FieldInfo _evaManualAxisControlField = typeof(KerbalEVA).GetField(
+            "manualAxisControl", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo _evaCurrentSpeedField = typeof(KerbalEVA).GetField(
+            "currentSpd", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo _evaCommandDirectionField = typeof(KerbalEVA).GetField(
+            "cmdDir", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static void DriveRemoteEvaAnimation(Vessel v, InterpolationTarget t)
+        {
+            if (v?.evaController == null || t == null) return;
+            try
+            {
+                KerbalEVA eva = v.evaController;
+                if (eva.Animations == null) eva.SetupAnimations();
+                if (eva.Animations == null) return;
+
+                Vector3 localVelocity = Quaternion.Inverse(t.GetWorldRot()) * (Vector3)t.GetWorldSrfVel();
+                localVelocity.y = 0f;
+                float speed = localVelocity.magnitude;
+                _evaManualAxisControlField?.SetValue(eva, true);
+                _evaCurrentSpeedField?.SetValue(eva, speed);
+                _evaCommandDirectionField?.SetValue(eva, speed > 0.02f ? localVelocity / speed : Vector3.zero);
+
+                object idle = GetEvaAnimationState(eva.Animations, "idle");
+                object walk = GetEvaAnimationState(eva.Animations, "walkFwd");
+                object run = GetEvaAnimationState(eva.Animations, "run");
+                if (speed < 0.15f)
+                {
+                    SetEvaAnimationState(walk, false, 0f);
+                    SetEvaAnimationState(run, false, 0f);
+                    SetEvaAnimationState(idle, true, 1f);
+                    return;
+                }
+
+                SetEvaAnimationState(idle, false, 0f);
+                object movement = speed > 2.0f ? run : walk;
+                object other = speed > 2.0f ? walk : run;
+                SetEvaAnimationState(other, false, 0f);
+                SetEvaAnimationState(movement, true,
+                    Mathf.Clamp(speed / (speed > 2.0f ? 5.0f : 1.5f), 0.2f, 2.0f));
+            }
+            catch { }
+        }
+
+        private static object GetEvaAnimationState(KerbalAnimationManager animations, string name)
+        {
+            if (animations == null || string.IsNullOrEmpty(name)) return null;
+            FieldInfo animationField = animations.GetType().GetField(name,
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            object kerbalAnimation = animationField?.GetValue(animations);
+            return kerbalAnimation?.GetType().GetProperty("State",
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(kerbalAnimation, null);
+        }
+
+        private static void SetEvaAnimationState(object state, bool enabled, float speed)
+        {
+            if (state == null) return;
+            Type stateType = state.GetType();
+            stateType.GetProperty("enabled", BindingFlags.Instance | BindingFlags.Public)?.SetValue(state, enabled, null);
+            stateType.GetProperty("weight", BindingFlags.Instance | BindingFlags.Public)?.SetValue(state, enabled ? 1f : 0f, null);
+            if (enabled)
+                stateType.GetProperty("speed", BindingFlags.Instance | BindingFlags.Public)?.SetValue(state, speed, null);
         }
 
         private static void EnsureRemoteVesselVisible(Vessel v)
@@ -3533,6 +3654,7 @@ namespace KSPCoop.Client
                 _resourceRatioCache.Remove(vesselId);
                 _lastProtoModifiedUtc.Remove(vesselId);
                 _lastEmptyResourceCount.Remove(vesselId);
+                _remoteCollisionPairs.Remove(vesselId);
                 CoopDiagnostics.Info("VesselRemove", _net.LocalPlayerId, vesselId, $"Removed vessel (destroyed={isDestroyed})");
                 RefreshTrackingStationList();
 
