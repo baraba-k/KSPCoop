@@ -556,6 +556,11 @@ namespace KSPCoop.Client
             return HighLogic.CurrentGame != null && HighLogic.CurrentGame.Mode == Game.Modes.CAREER;
         }
 
+        private bool IsScienceSession()
+        {
+            return HighLogic.CurrentGame != null && HighLogic.CurrentGame.Mode == Game.Modes.SCIENCE_SANDBOX;
+        }
+
         private bool IsInCareerScene()
         {
             return HighLogic.LoadedScene != GameScenes.MAINMENU
@@ -789,15 +794,16 @@ namespace KSPCoop.Client
                 }
 
                 // Only verify career checksum & cheat diffs once actually loaded inside a Career scene (never in MainMenu!)
-                if (IsInCareerScene() && !_transitioningToCareer && _pendingCareerSnapshot == null)
+            if ((IsInCareerScene() || IsScienceSession()) && !_transitioningToCareer && _pendingCareerSnapshot == null)
+            {
+                _cheatPollTimer += Time.unscaledDeltaTime;
+                if (_cheatPollTimer >= 1.0f)
                 {
-                    _cheatPollTimer += Time.unscaledDeltaTime;
-                    if (_cheatPollTimer >= 1.0f)
-                    {
-                        _cheatPollTimer = 0f;
-                        CareerSync.PollForDirectOrCheatChanges();
-                    }
-
+                    _cheatPollTimer = 0f;
+                    CareerSync.PollForDirectOrCheatChanges();
+                }
+                if (IsInCareerScene())
+                {
                     _checksumTimer += Time.unscaledDeltaTime;
                     if (_checksumTimer >= 15f)
                     {
@@ -805,6 +811,7 @@ namespace KSPCoop.Client
                         CareerSync.SendChecksumVerification();
                     }
                 }
+            }
             }
 
             if (HighLogic.LoadedScene == GameScenes.FLIGHT)

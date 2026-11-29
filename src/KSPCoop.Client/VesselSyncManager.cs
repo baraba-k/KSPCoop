@@ -1683,6 +1683,21 @@ namespace KSPCoop.Client
                         v.protoVessel.orbitSnapShot = new OrbitSnapshot(v.orbit);
                     }
 
+                    // A loaded remote vessel is driven kinematically, so KSP recomputing its
+                    // orbit from the transform produced a second, garbage trajectory that
+                    // flickered against the packet orbit. Freeze the driver while loaded and
+                    // force one redraw of the packet orbit instead.
+                    if (v.loaded && v.orbitDriver != null
+                        && v.orbitDriver.updateMode != OrbitDriver.UpdateMode.IDLE)
+                    {
+                        v.orbitDriver.SetOrbitMode(OrbitDriver.UpdateMode.IDLE);
+                    }
+                    if (v.orbitDriver != null && v.orbitDriver.Renderer != null
+                        && v.orbitDriver.Renderer.drawMode != OrbitRendererBase.DrawMode.OFF)
+                    {
+                        v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.REDRAW_AND_RECALCULATE;
+                    }
+
                     if (!v.loaded && v.orbitDriver != null)
                     {
                         if (v.orbitDriver.referenceBody != body)
@@ -2247,9 +2262,9 @@ namespace KSPCoop.Client
                 }
 
                 // Bounded velocity and angular-velocity prediction from packet timestamp (eliminates rotation & position sawtooth!)
-                double extDt = Math.Max(0.0, Math.Min(0.08, Time.unscaledTime - t.ReceivedUnscaledTime));
-                Vector3d targetWorldPos = t.GetWorldPosAt(extDt);
-                Quaternion targetWorldRot = t.GetWorldRotAt(extDt);
+                double rotDt = Math.Max(0.0, Math.Min(0.03, Time.unscaledTime - t.ReceivedUnscaledTime));
+                Vector3d targetWorldPos = t.GetWorldPos();
+                Quaternion targetWorldRot = t.GetWorldRotAt(rotDt);
                 Vector3 targetWorldAngVel = t.GetWorldAngVel();
                 Vector3d targetWorldVel = t.GetWorldRbVel(targetWorldPos);
 
@@ -2366,13 +2381,13 @@ namespace KSPCoop.Client
                 {
                     v.gravityMultiplier = 0.0;
                     SetVesselPartsKinematic(v, true);
-                    if (posDiff.sqrMagnitude > 2500.0)
+                    if (posDiff.sqrMagnitude > 40000.0)
                     {
                         SetVesselWorldPose(v, targetWorldPos, targetWorldRot);
                     }
                     else
                     {
-                        float lerpFactor = Mathf.Clamp01(Time.fixedDeltaTime * 12f);
+                        float lerpFactor = Mathf.Clamp01(Time.fixedDeltaTime * 25f);
                         Quaternion curRot = v.vesselTransform != null ? v.vesselTransform.rotation : v.transform.rotation;
                         SetVesselWorldPose(v,
                             Vector3d.Lerp(currentPos, targetWorldPos, lerpFactor),

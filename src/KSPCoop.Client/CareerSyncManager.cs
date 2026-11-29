@@ -972,7 +972,7 @@ namespace KSPCoop.Client
                 pcm.stupidity = kr.Stupidity;
                 pcm.veteran = kr.IsVeteran;
                 pcm.experience = kr.ExperiencePoints;
-                pcm.experienceLevel = KerbalRoster.CalculateExperienceLevel(kr.ExperiencePoints);
+                pcm.experienceLevel = kr.Experience;
             }
 
             if (HighLogic.LoadedSceneIsEditor)
