@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using UnityEngine;
 using KSPCoop.Shared;
 
@@ -21,6 +22,18 @@ namespace KSPCoop.Client
         private int _lastObservedWarpIndex = 0;
         private bool _votedInCurrentPoll = false;
         private int _lastProposedIndexSent = -1;
+        private double _warpToPointTargetUt = -1.0;
+        private int _warpToPointIndex = 0;
+
+        private static readonly FieldInfo _autoWarpEngagedField = typeof(TimeWarp).GetField(
+            "autoWarpEngaged", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+
+        private static bool IsAutoWarpEngaged()
+        {
+            if (TimeWarp.fetch == null || _autoWarpEngagedField == null) return false;
+            try { return (bool)_autoWarpEngagedField.GetValue(TimeWarp.fetch); }
+            catch { return false; }
+        }
         private float _lastEmergencyDropUnscaledTime = -10f;
         private float _lastFlightDriftWarnUnscaledTime = -30f;
         private bool _wasActivePacked = true;
@@ -45,6 +58,7 @@ namespace KSPCoop.Client
         {
             _lastObservedWarpIndex = 0;
             _lastProposedIndexSent = -1;
+            _warpToPointTargetUt = -1.0;
             _ignoreWarpChangesUntil = Time.unscaledTime + 1.5f;
             _warpProposalCooldownUntil = Time.unscaledTime + 1.5f;
             _votedInCurrentPoll = false;
@@ -121,6 +135,14 @@ namespace KSPCoop.Client
                 }
             }
 
+            // Stop the coop warp once the captured "warp to here" target UT is reached.
+            if (_warpToPointTargetUt > 0.0 && Planetarium.GetUniversalTime() >= _warpToPointTargetUt - 0.5)
+            {
+                _warpToPointTargetUt = -1.0;
+                if (TimeWarp.CurrentRateIndex > 0)
+                    ProposeWarp(0, false);
+            }
+
             // Keyboard shortcuts for quick warp voting (only when not typing into GUI fields and not already voted)
             if (IsVotingActive && GUIUtility.keyboardControl == 0 && !_votedInCurrentPoll && _latestWarpState.ProposerPlayerId != _net.LocalPlayerId)
             {
@@ -144,6 +166,37 @@ namespace KSPCoop.Client
             if (Time.unscaledTime < _ignoreWarpChangesUntil) return;
 
             int currentLocalIndex = TimeWarp.CurrentRateIndex;
+
+            // Stock "warp to here" on the trajectory engages KSP auto-warp. Reverting the
+            // index here used to cancel it instantly. Capture the target UT instead, cancel
+            // KSP's own coroutine and drive the warp through the coop consensus, then stop
+            // at the target UT.
+            if (IsAutoWarpEngaged() && _warpToPointTargetUt <= 0.0)
+            {
+                double targetUt = TimeWarp.fetch.warpToUT;
+                if (targetUt > Planetarium.GetUniversalTime() + 1.0)
+                {
+                    _warpToPointTargetUt = targetUt;
+                    Vessel av = FlightGlobals.ActiveVessel;
+                    int maxIdx = 1;
+                    if (av != null && av.mainBody != null && TimeWarp.fetch.warpRates != null)
+                    {
+                        try { maxIdx = TimeWarp.fetch.GetMaxRateForAltitude(av.altitude, av.mainBody); }
+                        catch { maxIdx = 1; }
+                    }
+                    _warpToPointIndex = Math.Max(1, Math.Min(maxIdx, TimeWarp.fetch.warpRates.Length - 1));
+                    try { TimeWarp.fetch.CancelAutoWarp(TimeWarp.CurrentRateIndex, true); } catch { }
+                    _lastObservedWarpIndex = TimeWarp.CurrentRateIndex;
+                    _ignoreWarpChangesUntil = Time.unscaledTime + 0.5f;
+                    if (!IsVotingActive && _lastProposedIndexSent != _warpToPointIndex)
+                    {
+                        _lastProposedIndexSent = _warpToPointIndex;
+                        ProposeWarp(_warpToPointIndex, false);
+                    }
+                    return;
+                }
+            }
+
             if (currentLocalIndex != _lastObservedWarpIndex)
             {
                 // In KSP: TimeWarp.Modes.LOW is physics warp (1x-4x in atmosphere), Modes.HIGH is on-rails warp
@@ -153,6 +206,7 @@ namespace KSPCoop.Client
                     // Instant warp down: permitted immediately without a vote
                     _lastObservedWarpIndex = currentLocalIndex;
                     _lastProposedIndexSent = -1;
+                    if (currentLocalIndex == 0) _warpToPointTargetUt = -1.0;
                     ProposeWarp(currentLocalIndex, isPhys);
                 }
                 else
@@ -294,6 +348,7 @@ namespace KSPCoop.Client
                 case WarpVoteStatus.Rejected:
                     _votedInCurrentPoll = false;
                     _lastProposedIndexSent = -1;
+                    _warpToPointTargetUt = -1.0;
                     _warpProposalCooldownUntil = Time.unscaledTime + 5.0f;
                     ApplyWarpRate(0, false);
                     ScreenMessages.PostScreenMessage(

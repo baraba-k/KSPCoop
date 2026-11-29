@@ -783,6 +783,7 @@ namespace KSPCoop.Client
             // Map-view icons and the Tracking Station camera use CoMD as well. Keep
             // unloaded remote vessels glued to their authoritative orbit / surface point.
             UpdateUnloadedVesselAnchors(false);
+            ApplyRemoteTelemetryForLoadedVessels();
 
             // Duplicate Vessel instances and leftover remote debris each render their own
             // orbit line, which showed up as a third/flickering trajectory on the map.
@@ -994,6 +995,21 @@ namespace KSPCoop.Client
             }
             catch { }
             return null;
+        }
+
+        private void ApplyRemoteTelemetryForLoadedVessels()
+        {
+            if (FlightGlobals.Vessels == null) return;
+            Vessel active = FlightGlobals.ActiveVessel;
+            for (int i = 0; i < FlightGlobals.Vessels.Count; i++)
+            {
+                Vessel v = FlightGlobals.Vessels[i];
+                if (v == null || v == active || !v.loaded) continue;
+                if (!_interpCache.TryGetValue(v.id.ToString(), out InterpolationTarget t) || t == null || t.Body == null)
+                    continue;
+                if (Time.unscaledTime - t.ReceivedUnscaledTime > 2.5f) continue;
+                ApplyCoPilotTelemetry(v, t);
+            }
         }
 
         private void UpdateUnloadedVesselAnchors(bool includeAllVessels)
@@ -2308,7 +2324,11 @@ namespace KSPCoop.Client
                     SetVesselPartsKinematic(v, false);
                     if (v.rootPart != null && v.rootPart.rb != null && !v.rootPart.rb.isKinematic)
                     {
-                        v.SetWorldVelocity(targetWorldVel + posDiff * 2.0);
+                        Vector3d correction = posDiff * 2.0;
+                        double maxCorrection = 5.0;
+                        if (correction.sqrMagnitude > maxCorrection * maxCorrection)
+                            correction = correction.normalized * maxCorrection;
+                        v.SetWorldVelocity(targetWorldVel + correction);
                     }
                 }
                 else
