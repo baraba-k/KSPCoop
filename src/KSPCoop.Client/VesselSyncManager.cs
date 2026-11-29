@@ -783,7 +783,7 @@ namespace KSPCoop.Client
             // Map-view icons and the Tracking Station camera use CoMD as well. Keep
             // unloaded remote vessels glued to their authoritative orbit / surface point.
             UpdateUnloadedVesselAnchors(false);
-            ApplyRemoteTelemetryForLoadedVessels();
+            ApplyRemoteTelemetryForTrackedVessels();
 
             // Duplicate Vessel instances and leftover remote debris each render their own
             // orbit line, which showed up as a third/flickering trajectory on the map.
@@ -997,14 +997,14 @@ namespace KSPCoop.Client
             return null;
         }
 
-        private void ApplyRemoteTelemetryForLoadedVessels()
+        private void ApplyRemoteTelemetryForTrackedVessels()
         {
             if (FlightGlobals.Vessels == null) return;
             Vessel active = FlightGlobals.ActiveVessel;
             for (int i = 0; i < FlightGlobals.Vessels.Count; i++)
             {
                 Vessel v = FlightGlobals.Vessels[i];
-                if (v == null || v == active || !v.loaded) continue;
+                if (v == null || v == active) continue;
                 if (!_interpCache.TryGetValue(v.id.ToString(), out InterpolationTarget t) || t == null || t.Body == null)
                     continue;
                 if (Time.unscaledTime - t.ReceivedUnscaledTime > 2.5f) continue;
@@ -1638,15 +1638,45 @@ namespace KSPCoop.Client
                     {
                         v.orbit.referenceBody = body;
                     }
-                    v.orbit.SetOrbit(
-                        pkt.Inclination,
-                        pkt.Eccentricity,
-                        pkt.SemiMajorAxis,
-                        pkt.LongitudeOfAscendingNode,
-                        pkt.ArgumentOfPeriapsis,
-                        pkt.MeanAnomalyAtEpoch,
-                        pkt.Epoch,
-                        body);
+                    bool orbitRebased = false;
+                    Vector3d stRel = new Vector3d(pkt.PosX, pkt.PosY, pkt.PosZ);
+                    Vector3d stVel = new Vector3d(pkt.VelX, pkt.VelY, pkt.VelZ);
+                    if (IsValidVector3d(stRel) && IsValidVector3d(stVel) && stVel.sqrMagnitude > 1.0)
+                    {
+                        try
+                        {
+                            Vector3d stWorld = body.position + body.bodyTransform.rotation * stRel;
+                            Vector3d stWVel = body.bodyTransform.rotation * stVel + body.getRFrmVel(stWorld);
+                            var liveOrbit = new Orbit();
+                            liveOrbit.UpdateFromStateVectors((stWorld - body.position).xzy, stWVel.xzy, body, Planetarium.GetUniversalTime());
+                            if (IsValidOrbit(liveOrbit.semiMajorAxis, liveOrbit.eccentricity, liveOrbit.inclination, liveOrbit.LAN, liveOrbit.argumentOfPeriapsis, liveOrbit.meanAnomalyAtEpoch, liveOrbit.epoch))
+                            {
+                                v.orbit.SetOrbit(
+                                    liveOrbit.inclination,
+                                    liveOrbit.eccentricity,
+                                    liveOrbit.semiMajorAxis,
+                                    liveOrbit.LAN,
+                                    liveOrbit.argumentOfPeriapsis,
+                                    liveOrbit.meanAnomalyAtEpoch,
+                                    liveOrbit.epoch,
+                                    body);
+                                orbitRebased = true;
+                            }
+                        }
+                        catch { }
+                    }
+                    if (!orbitRebased)
+                    {
+                        v.orbit.SetOrbit(
+                            pkt.Inclination,
+                            pkt.Eccentricity,
+                            pkt.SemiMajorAxis,
+                            pkt.LongitudeOfAscendingNode,
+                            pkt.ArgumentOfPeriapsis,
+                            pkt.MeanAnomalyAtEpoch,
+                            pkt.Epoch,
+                            body);
+                    }
 
                     if (v.protoVessel != null)
                     {

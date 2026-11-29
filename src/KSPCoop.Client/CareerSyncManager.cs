@@ -272,7 +272,7 @@ namespace KSPCoop.Client
             for (int i = 0; i < list.Count; i++)
             {
                 var k = list[i];
-                sb.Append(k.Name).Append('|').Append(k.Trait).Append('|').Append(k.RosterStatus).Append('|').Append(k.Experience).Append(';');
+                sb.Append(k.Name).Append('|').Append(k.Trait).Append('|').Append(k.RosterStatus).Append('|').Append(k.Experience).Append('|').Append(k.ExperiencePoints).Append(';');
             }
             return sb.ToString();
         }
@@ -495,6 +495,7 @@ namespace KSPCoop.Client
                         Gender = pcm.gender.ToString(),
                         RosterStatus = pcm.rosterStatus.ToString(),
                         Experience = pcm.experienceLevel,
+                        ExperiencePoints = pcm.experience,
                         Courage = pcm.courage,
                         Stupidity = pcm.stupidity,
                         IsVeteran = pcm.veteran,
@@ -970,6 +971,8 @@ namespace KSPCoop.Client
                 pcm.courage = kr.Courage;
                 pcm.stupidity = kr.Stupidity;
                 pcm.veteran = kr.IsVeteran;
+                pcm.experience = kr.ExperiencePoints;
+                pcm.experienceLevel = KerbalRoster.CalculateExperienceLevel(kr.ExperiencePoints);
             }
 
             if (HighLogic.LoadedSceneIsEditor)

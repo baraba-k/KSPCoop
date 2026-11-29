@@ -63,6 +63,7 @@ namespace KSPCoop.Shared
         public string Gender { get; set; } // Male, Female
         public string RosterStatus { get; set; } // Available, Assigned, Dead, Missing
         public int Experience { get; set; }
+        public float ExperiencePoints { get; set; }
         public float Courage { get; set; }
         public float Stupidity { get; set; }
         public bool IsVeteran { get; set; }
