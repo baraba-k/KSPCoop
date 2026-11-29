@@ -32,6 +32,26 @@ Clients send snapshots, deltas, vessel state, and authority requests. Remote
 vessel positions are interpolated between state packets, while unloaded vessels
 stay on Keplerian rails.
 
+## Chat, Presence, and Public API
+
+Chat messages and server pings use the same framed transport. The server pings
+each authenticated client every three seconds and broadcasts the updated player
+list with latency. Chat is server-relayed: the sender's nickname comes from the
+authenticated session, not from the client payload, and messages are capped at
+240 characters.
+
+`CoopKspApi` is the public surface for other KSP mods. It exposes chat and
+player-list events, connection events, `SendChat`, `IsConnected`, and
+`LocalPlayerId`. Events are raised on the Unity main thread and isolated from
+subscriber exceptions.
+
+## Celestial Bodies
+
+Vessel state and proto packets carry the reference body name. The receiving
+client resolves that name against `FlightGlobals.Bodies` and falls back to the
+numeric body index for older or stock-only peers. Vessel proto orbit snapshots
+are re-pointed to the resolved body before the vessel is created.
+
 ## Career State
 
 The server stores `CareerStateSnapshot` and broadcasts it to new clients.
@@ -107,6 +127,7 @@ after extraction.
 
 ## Tests
 
-`KSPCoop.Tests.exe` covers packet framing, server/client handshakes, career
-checksum parity, reward de-duplication, warp consensus, authority release,
-persistence, DLC mismatch handling, and updater asset selection.
+`KSPCoop.Tests.exe` covers packet framing, chat/ping/body-name serialization,
+server/client handshakes, career checksum parity, reward de-duplication, warp
+consensus, authority release, persistence, DLC mismatch handling, and updater
+asset selection.

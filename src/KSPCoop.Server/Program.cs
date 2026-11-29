@@ -51,7 +51,7 @@ namespace KSPCoop.Server
             server.Start();
 
             Console.WriteLine($"KSPCoop server started on {bindIp}:{server.BoundPort}. Config: {configPath}");
-            Console.WriteLine("Press ENTER to stop the KSPCoop Career Server...");
+            Console.WriteLine("Admin commands: players, kick, ban, unban, say, save, stop, help");
 
             var updater = new ServerUpdater(
                 cfg.UpdateRepo,
@@ -71,9 +71,18 @@ namespace KSPCoop.Server
                 stopEvent.Set();
             };
             if (Console.IsInputRedirected)
+            {
                 stopEvent.Wait();
+            }
             else
-                Console.ReadLine();
+            {
+                while (!stopEvent.IsSet)
+                {
+                    string command = Console.ReadLine();
+                    if (command == null) break;
+                    if (server.ExecuteAdminCommand(command)) break;
+                }
+            }
             server.Stop();
         }
     }

@@ -935,6 +935,26 @@ namespace KSPCoop.Client
             }
         }
 
+        private static CelestialBody FindBodyByName(string bodyName)
+        {
+            if (string.IsNullOrEmpty(bodyName) || FlightGlobals.Bodies == null) return null;
+            for (int i = 0; i < FlightGlobals.Bodies.Count; i++)
+            {
+                CelestialBody body = FlightGlobals.Bodies[i];
+                if (body != null && string.Equals(body.bodyName, bodyName, StringComparison.OrdinalIgnoreCase))
+                    return body;
+            }
+            return null;
+        }
+
+        private static void ApplyBodyNameToProto(ProtoVessel proto, string bodyName)
+        {
+            if (proto?.orbitSnapShot == null) return;
+            CelestialBody body = FindBodyByName(bodyName);
+            if (body != null)
+                proto.orbitSnapShot.ReferenceBodyIndex = FlightGlobals.Bodies.IndexOf(body);
+        }
+
         private static CelestialBody GetVesselBody(Vessel v)
         {
             if (v == null) return null;
@@ -1274,8 +1294,9 @@ namespace KSPCoop.Client
 
             if (!Guid.TryParse(pkt.VesselId, out Guid guid)) return;
 
-            if (pkt.BodyIndex < 0 || pkt.BodyIndex >= FlightGlobals.Bodies.Count) return;
-            CelestialBody body = FlightGlobals.Bodies[pkt.BodyIndex];
+            CelestialBody body = FindBodyByName(pkt.BodyName);
+            if (body == null && pkt.BodyIndex >= 0 && pkt.BodyIndex < FlightGlobals.Bodies.Count)
+                body = FlightGlobals.Bodies[pkt.BodyIndex];
             if (body == null) return;
 
             Enum.TryParse(pkt.Situation, out Vessel.Situations sit);
@@ -1326,7 +1347,7 @@ namespace KSPCoop.Client
                         pv.orbitSnapShot.LAN = pkt.LongitudeOfAscendingNode;
                         pv.orbitSnapShot.meanAnomalyAtEpoch = pkt.MeanAnomalyAtEpoch;
                         pv.orbitSnapShot.epoch = pkt.Epoch;
-                        pv.orbitSnapShot.ReferenceBodyIndex = pkt.BodyIndex;
+                        pv.orbitSnapShot.ReferenceBodyIndex = FlightGlobals.Bodies.IndexOf(body);
                     }
                     else if (pv.orbitSnapShot != null && (sit == Vessel.Situations.FLYING || sit == Vessel.Situations.SUB_ORBITAL || sit == Vessel.Situations.ORBITING || sit == Vessel.Situations.ESCAPING)
                         && IsFinite(pkt.Latitude) && IsFinite(pkt.Longitude) && IsFinite(pkt.Altitude))
@@ -3257,6 +3278,7 @@ namespace KSPCoop.Client
             try
             {
                 var proto = new ProtoVessel(vesselNode, HighLogic.CurrentGame);
+                ApplyBodyNameToProto(proto, protoPkt.BodyName);
                 proto.vesselID = guid;
                 if (parsedVt != VesselType.Unknown) proto.vesselType = parsedVt;
                 proto.vesselRef = null;
@@ -3371,6 +3393,7 @@ namespace KSPCoop.Client
                         return;
 
                     var proto = new ProtoVessel(vesselNode, HighLogic.CurrentGame);
+                    ApplyBodyNameToProto(proto, protoPkt.BodyName);
                     if (Enum.TryParse(protoPkt.VesselType, out VesselType vt) && vt != VesselType.Unknown)
                     {
                         proto.vesselType = vt;
@@ -3560,6 +3583,7 @@ namespace KSPCoop.Client
                 else if (HighLogic.CurrentGame?.flightState != null)
                 {
                     var proto = new ProtoVessel(vesselNode, HighLogic.CurrentGame);
+                    ApplyBodyNameToProto(proto, protoPkt.BodyName);
                     if (Enum.TryParse(protoPkt.VesselType, out VesselType vt) && vt != VesselType.Unknown)
                     {
                         proto.vesselType = vt;
@@ -3952,6 +3976,7 @@ namespace KSPCoop.Client
                 VesselId = v.id.ToString(),
                 VesselName = v.vesselName,
                 VesselType = v.vesselType.ToString(),
+                BodyName = v.mainBody != null ? v.mainBody.bodyName : string.Empty,
                 ModifiedUtc = Planetarium.GetUniversalTime(),
                 ProtoNodeText = node.ToString()
             };

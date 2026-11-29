@@ -129,6 +129,14 @@ namespace KSPCoop.Client
 
         // Cached players in session
         private List<PlayerInfo> _players = new List<PlayerInfo>();
+        private readonly List<string> _chatLines = new List<string>();
+        private string _chatInput = string.Empty;
+        private Vector2 _chatScroll;
+        private bool _autoReconnect = true;
+        private bool _autoAcceptWarp = false;
+        private int _reconnectAttempt;
+        private float _reconnectAt;
+        private bool _serverShutdownReceived;
         private string _localDlcInfo = string.Empty;
         private string _compatWarning = string.Empty;
         private float _lastLowFpsWarnUnscaledTime = -30f;
@@ -298,9 +306,15 @@ namespace KSPCoop.Client
             {
                 _statusMessage = err;
                 ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_CONNECT_ERROR", err), 5f, ScreenMessageStyle.UPPER_CENTER);
+                if (_reconnectAttempt > 0)
+                {
+                    if (TryScheduleAutoReconnect()) return;
+                    GiveUpAutoReconnect();
+                }
             };
             Net.OnDisconnected += reason =>
             {
+                CoopKspApi.RaiseDisconnected(reason);
                 UnlockControls();
                 CoPilotInput?.LeaveCurrentVessel();
                 VesselSync?.ResetSessionState();
@@ -315,6 +329,8 @@ namespace KSPCoop.Client
                 _transitioningToCareer = false;
                 CoopDiagnostics.Info("Net", 0, string.Empty, $"Disconnected: {reason}");
                 ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_DISCONNECTED_PREFIX", reason), 4f, ScreenMessageStyle.UPPER_CENTER);
+
+                if (TryScheduleAutoReconnect()) return;
 
                 if (!IsHosting && HighLogic.LoadedScene != GameScenes.MAINMENU)
                 {
@@ -557,6 +573,12 @@ namespace KSPCoop.Client
         private void Update()
         {
             UpdateInputLocks();
+
+            if (_reconnectAt > 0f && Time.unscaledTime >= _reconnectAt)
+            {
+                _reconnectAt = 0f;
+                TryAutoReconnect();
+            }
 
             if (Input.GetKeyDown(KeyCode.F10))
             {
@@ -901,6 +923,10 @@ namespace KSPCoop.Client
                     }
 
                     Net.SetAssignedPlayerId(assignedId);
+                    _reconnectAttempt = 0;
+                    _reconnectAt = 0f;
+                    _serverShutdownReceived = false;
+                    CoopKspApi.RaiseConnected();
                     TimeSync.HandleTimeSync(serverUtc, warpRate);
                     VesselSync.SuppressSpawnPopupsUntil = Time.unscaledTime + 3.0f;
                     _pendingUtc = serverUtc;
@@ -932,6 +958,18 @@ namespace KSPCoop.Client
                     var updatedPlayers = PacketSerializer.DeserializePlayerList(pkt.Payload);
                     NotifyPlayerJoinOrLeave(_players, updatedPlayers);
                     _players = updatedPlayers;
+                    CoopKspApi.RaisePlayerList(_players);
+                    break;
+
+                case PacketType.Ping:
+                    long pingTimestamp = PacketSerializer.DeserializePing(pkt.Payload);
+                    Net.Send(PacketSerializer.FramePacket(PacketType.Pong, bw => bw.Write(pingTimestamp)));
+                    break;
+
+                case PacketType.ChatMessage:
+                    PacketSerializer.DeserializeChatMessage(pkt.Payload, out string chatSender, out string chatText, out bool chatSystem);
+                    AddChatLine(chatSystem ? chatText : $"[{chatSender}] {chatText}");
+                    CoopKspApi.RaiseChat(chatSender, chatText, chatSystem);
                     break;
 
                 case PacketType.CareerFullSnapshot:
@@ -1087,6 +1125,8 @@ namespace KSPCoop.Client
                     break;
 
                 case PacketType.ServerShutdown:
+                    _serverShutdownReceived = true;
+                    _reconnectAt = 0f;
                     using (var ms = new MemoryStream(pkt.Payload))
                     using (var br = new BinaryReader(ms, System.Text.Encoding.UTF8))
                     {
@@ -1107,6 +1147,45 @@ namespace KSPCoop.Client
             }
         }
 
+        private bool TryScheduleAutoReconnect()
+        {
+            if (!_autoReconnect || IsHosting || _serverShutdownReceived || _reconnectAttempt >= 5 ||
+                string.IsNullOrEmpty(_joinIp))
+                return false;
+
+            _reconnectAttempt++;
+            _reconnectAt = Time.unscaledTime + 5f;
+            _statusMessage = CoopL10n.Tr("STATUS_RECONNECTING", _reconnectAttempt);
+            return true;
+        }
+
+        private void GiveUpAutoReconnect()
+        {
+            _reconnectAttempt = 0;
+            _reconnectAt = 0f;
+            _statusMessage = CoopL10n.Tr("STATUS_DISCONNECTED_REASON", CoopL10n.Tr("MSG_CONNECTION_CLOSED"));
+            if (!IsHosting && HighLogic.LoadedScene != GameScenes.MAINMENU)
+            {
+                ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_LOST_CONNECTION"), 4f, ScreenMessageStyle.UPPER_CENTER);
+                HighLogic.LoadScene(GameScenes.MAINMENU);
+            }
+        }
+
+        private void TryAutoReconnect()
+        {
+            if (!_autoReconnect || IsHosting || Net == null || Net.IsConnected || Net.IsConnecting) return;
+            if (!int.TryParse(_joinPort, out int port) || port < 1 || port > 65535) return;
+            _statusMessage = CoopL10n.Tr("STATUS_RECONNECTING", Math.Max(1, _reconnectAttempt));
+            try
+            {
+                Net.Connect(_joinIp, port, _playerName, _joinPassword, _localDlcInfo);
+            }
+            catch (Exception ex)
+            {
+                _statusMessage = CoopL10n.Tr("STATUS_ERROR_GENERIC", ex.Message);
+            }
+        }
+
         private void NotifyPlayerJoinOrLeave(List<PlayerInfo> oldList, List<PlayerInfo> newList)
         {
             if (Net == null) return;
@@ -1117,7 +1196,10 @@ namespace KSPCoop.Client
                 bool existed = oldList.Exists(x => x.PlayerId == p.PlayerId);
                 if (!existed)
                 {
-                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_PLAYER_JOINED", p.PlayerName), 4f, ScreenMessageStyle.UPPER_CENTER);
+                    string msg = CoopL10n.Tr("MSG_PLAYER_JOINED", p.PlayerName);
+                    ScreenMessages.PostScreenMessage(msg, 4f, ScreenMessageStyle.UPPER_CENTER);
+                    AddChatLine(msg);
+                    CoopKspApi.RaiseChat(string.Empty, msg, true);
                 }
             }
             for (int i = 0; i < oldList.Count; i++)
@@ -1127,7 +1209,10 @@ namespace KSPCoop.Client
                 bool stillHere = newList.Exists(x => x.PlayerId == p.PlayerId);
                 if (!stillHere)
                 {
-                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_PLAYER_LEFT", p.PlayerName), 4f, ScreenMessageStyle.UPPER_CENTER);
+                    string msg = CoopL10n.Tr("MSG_PLAYER_LEFT", p.PlayerName);
+                    ScreenMessages.PostScreenMessage(msg, 4f, ScreenMessageStyle.UPPER_CENTER);
+                    AddChatLine(msg);
+                    CoopKspApi.RaiseChat(string.Empty, msg, true);
                 }
             }
         }
@@ -1252,6 +1337,9 @@ namespace KSPCoop.Client
             GUILayout.Label(CoopL10n.Tr("YOUR_NICKNAME"));
             string newName = GUILayout.TextField(_playerName, 24);
             if (newName != _playerName) { _playerName = newName; SaveSettings(); }
+            _autoReconnect = GUILayout.Toggle(_autoReconnect, CoopL10n.Tr("AUTO_RECONNECT"));
+            _autoAcceptWarp = GUILayout.Toggle(_autoAcceptWarp, CoopL10n.Tr("AUTO_ACCEPT_WARP"));
+            if (TimeSync != null) TimeSync.AutoAcceptWarp = _autoAcceptWarp;
             GUILayout.Space(6);
 
             if (!IsHosting && !Net.IsConnected)
@@ -1319,7 +1407,41 @@ namespace KSPCoop.Client
                     }));
                 }
                 GUILayout.EndHorizontal();
+
+                GUILayout.Space(8);
+                GUILayout.Label(CoopL10n.Tr("CHAT_TITLE"));
+                _chatScroll = GUILayout.BeginScrollView(_chatScroll, GUILayout.Height(100));
+                if (_chatLines.Count == 0)
+                    GUILayout.Label(CoopL10n.Tr("CHAT_HINT"));
+                for (int i = 0; i < _chatLines.Count; i++)
+                    GUILayout.Label(_chatLines[i]);
+                GUILayout.EndScrollView();
+                GUILayout.BeginHorizontal();
+                _chatInput = GUILayout.TextField(_chatInput ?? string.Empty, 240);
+                if (GUILayout.Button(CoopL10n.Tr("CHAT_SEND"), GUILayout.Width(80)))
+                {
+                    SendChat(_chatInput);
+                    _chatInput = string.Empty;
+                }
+                GUILayout.EndHorizontal();
             }
+        }
+
+        public void SendChat(string text)
+        {
+            if (Net == null || !Net.IsConnected || string.IsNullOrWhiteSpace(text)) return;
+            text = text.Trim();
+            if (text.Length > 240) text = text.Substring(0, 240);
+            Net.Send(PacketSerializer.SerializeChatMessage(string.Empty, text, false));
+        }
+
+        private void AddChatLine(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            _chatLines.Add(text);
+            if (_chatLines.Count > 80)
+                _chatLines.RemoveRange(0, _chatLines.Count - 80);
+            _chatScroll.y = 9999f;
         }
 
         private void DrawInlinePlayersSummary()
@@ -1328,7 +1450,8 @@ namespace KSPCoop.Client
             for (int i = 0; i < _players.Count; i++)
             {
                 var p = _players[i];
-                GUILayout.Label($"  • {p.PlayerName} [{CoopL10n.SceneName(p.SceneName)}]");
+                string ping = p.PingMs >= 0 ? $" | {p.PingMs} ms" : string.Empty;
+                GUILayout.Label($"  • {p.PlayerName} [{CoopL10n.SceneName(p.SceneName)}]{ping}");
             }
         }
 
@@ -1395,6 +1518,9 @@ namespace KSPCoop.Client
                 if (int.TryParse(_joinPort, out int port) && port >= 1 && port <= 65535)
                 {
                     SaveSettings();
+                    _reconnectAttempt = 0;
+                    _reconnectAt = 0f;
+                    _serverShutdownReceived = false;
                     _statusMessage = CoopL10n.Tr("STATUS_CONNECTING");
                     try
                     {
@@ -1689,7 +1815,8 @@ namespace KSPCoop.Client
             {
                 PlayerInfo p = _players[i];
                 string vesselDesc = string.IsNullOrEmpty(p.ActiveVesselName) ? "-" : $"{p.ActiveVesselName} ({CoopL10n.RoleName(p.RoleInActiveVessel)})";
-                GUILayout.Label($"• <b>{p.PlayerName}</b> (ID {p.PlayerId}) | {CoopL10n.SceneName(p.SceneName)} | {vesselDesc}");
+                string ping = p.PingMs >= 0 ? $" | {p.PingMs} ms" : string.Empty;
+                GUILayout.Label($"• <b>{p.PlayerName}</b> (ID {p.PlayerId}) | {CoopL10n.SceneName(p.SceneName)} | {vesselDesc}{ping}");
 
                 if (p.PlayerId != Net.LocalPlayerId && !string.IsNullOrEmpty(p.ActiveVesselId))
                 {

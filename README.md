@@ -11,6 +11,11 @@
 - **Vessel & Universe Synchronization**: Orbital rails, nearby physics bubbles, docking, staging, undocking, crashes, and recovery.
 - **Multi-Crew Co-Piloting**: Pilot, Co-Pilot, Engineer, and Observer roles on the same vessel.
 - **Warp Consensus**: Voting for time acceleration with an instant emergency drop to 1x.
+- **In-Game Chat & Presence**: Chat in the Network tab, join/leave messages, and a live player list with latency.
+- **Auto-Reconnect & Warp Auto-Accept**: The client retries a dropped session, and warp proposals can be accepted automatically.
+- **Server Admin Console**: Player list, kick, ban, broadcast, save, and shutdown commands on the dedicated server.
+- **Mod API**: `CoopKspApi` exposes chat, player-list, and connection events to other KSP mods.
+- **Planet Pack Support**: Vessel reference bodies travel by name, with an index fallback for stock systems.
 - **Desync & Anti-Grief Protection**: Protocol and DLC validation, launch-site locking, and remote-vessel deletion protection.
 - **Full Localization**: English, Russian, Spanish, German, French, Italian, Japanese, Simplified Chinese, and Brazilian Portuguese.
 - **Automatic Updates**: The client checks GitHub from the F10 window. The dedicated server checks and applies server updates automatically.
@@ -93,6 +98,39 @@ When a newer release is available, the server downloads the matching Windows or 
 3. Click **Connect to Server**.
 
 For Internet play, forward TCP port `25565` or use a private network such as Radmin VPN, ZeroTier, or Tailscale.
+
+### Chat and Presence
+
+The **Network** tab contains in-game chat. Messages are limited to 240 characters, and join/leave notices appear as system messages. The player list shows each player's scene, current vessel, role, and latency. The client retries a dropped connection up to five times, about five seconds apart, unless **Auto-Reconnect** is disabled.
+
+### Server Administration
+
+The standalone server console accepts:
+
+| Command | Action |
+| --- | --- |
+| `players` | List connected players, scenes, and latency |
+| `kick <id\|name> [reason]` | Disconnect one player |
+| `ban <name>` | Disconnect and block a nickname until the server restarts |
+| `unban <name>` | Remove a nickname from the session ban list |
+| `say <text>` | Broadcast a system chat message |
+| `save` | Save the current server state |
+| `stop` | Save and shut down the server |
+| `help` | Show the command list |
+
+### Mod API
+
+`CoopKspApi` lets another KSP mod observe or send chat without touching the network protocol:
+
+```csharp
+using KSPCoop.Client;
+
+CoopKspApi.Connected += () => { /* session ready */ };
+CoopKspApi.ChatMessageReceived += (sender, text, isSystem) => { /* handle chat */ };
+CoopKspApi.SendChat("Hello from another mod");
+```
+
+Events are raised on the Unity main thread.
 
 ---
 

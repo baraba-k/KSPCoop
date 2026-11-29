@@ -27,6 +27,7 @@ namespace KSPCoop.Client
 
         public Func<double, bool> IsAnyRemoteVesselWithin { get; set; }
         public Func<bool> IsHostFunc { get; set; }
+        public bool AutoAcceptWarp { get; set; }
 
         public double EstimatedServerUtc => _serverUtc;
         public WarpStatePacket CurrentWarpState => _latestWarpState;
@@ -270,6 +271,11 @@ namespace KSPCoop.Client
                         ScreenMessages.PostScreenMessage(
                             CoopL10n.Tr("MSG_WARP_PROPOSAL", state.ProposerPlayerId, proposedRate),
                             5f, ScreenMessageStyle.UPPER_CENTER);
+
+                        if (AutoAcceptWarp && !_votedInCurrentPoll)
+                        {
+                            CastVote(true);
+                        }
                     }
                     break;
 

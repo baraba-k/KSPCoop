@@ -40,6 +40,7 @@ namespace KSPCoop.Tests
             TestWarpConsensusManager();
             TestPacketFramingAndSerialization();
             TestVesselStateGeodeticAndShutdown();
+            TestChatPingAndBodyNameSerialization();
             TestServerClientEndToEnd();
             TestEmbeddedHostPasswordAndSeed();
             TestAtmosphericWarpLockAndSceneProtoSync();
@@ -236,6 +237,71 @@ namespace KSPCoop.Tests
                     string reason = br.ReadString();
                     Assert(reason == "Host left the game", "ServerShutdown Reason Matched");
                 }
+            }
+        }
+
+        private static void TestChatPingAndBodyNameSerialization()
+        {
+            Console.WriteLine("\n--- Testing Chat, Ping, PlayerList & Body Name Serialization ---");
+
+            byte[] chatFramed = PacketSerializer.SerializeChatMessage("Алиса", "Привет, <b>мир</b>", false);
+            using (var ms = new MemoryStream(chatFramed))
+            {
+                NetPacket pkt = PacketSerializer.ReadFramedPacket(ms);
+                Assert(pkt != null && pkt.Type == PacketType.ChatMessage, "Chat Message Type Parsed");
+                PacketSerializer.DeserializeChatMessage(pkt.Payload, out string sender, out string text, out bool system);
+                Assert(sender == "Алиса" && text == "Привет, <b>мир</b>" && !system, "Chat Message Roundtrip");
+            }
+
+            long timestamp = DateTime.UtcNow.Ticks;
+            using (var ms = new MemoryStream(PacketSerializer.SerializePing(timestamp)))
+            {
+                NetPacket pkt = PacketSerializer.ReadFramedPacket(ms);
+                Assert(pkt != null && pkt.Type == PacketType.Ping, "Ping Type Parsed");
+                Assert(PacketSerializer.DeserializePing(pkt.Payload) == timestamp, "Ping Timestamp Preserved");
+            }
+
+            var players = new List<PlayerInfo>
+            {
+                new PlayerInfo { PlayerId = 1, PlayerName = "Алиса", PingMs = 87 },
+                new PlayerInfo { PlayerId = 2, PlayerName = "Bob", PingMs = -1 }
+            };
+            using (var ms = new MemoryStream(PacketSerializer.SerializePlayerList(players)))
+            {
+                NetPacket pkt = PacketSerializer.ReadFramedPacket(ms);
+                List<PlayerInfo> unpacked = PacketSerializer.DeserializePlayerList(pkt.Payload);
+                Assert(unpacked.Count == 2 && unpacked[0].PingMs == 87 && unpacked[1].PingMs == -1, "PlayerList Ping Roundtrip");
+            }
+
+            var state = new VesselStatePacket
+            {
+                VesselId = "body-1",
+                VesselName = "DunaShip",
+                OwnerPlayerId = 1,
+                BodyIndex = 0,
+                BodyName = "Duna",
+                Situation = "ORBITING"
+            };
+            using (var ms = new MemoryStream(PacketSerializer.SerializeVesselState(state)))
+            {
+                NetPacket pkt = PacketSerializer.ReadFramedPacket(ms);
+                VesselStatePacket unpacked = PacketSerializer.DeserializeVesselState(pkt.Payload);
+                Assert(unpacked.BodyName == "Duna", "VesselState BodyName Roundtrip");
+            }
+
+            var proto = new VesselProtoPacket
+            {
+                VesselId = "body-2",
+                VesselName = "JoolShip",
+                VesselType = "Ship",
+                BodyName = "Jool",
+                ProtoNodeText = "VESSEL {}"
+            };
+            using (var ms = new MemoryStream(PacketSerializer.SerializeVesselProto(proto)))
+            {
+                NetPacket pkt = PacketSerializer.ReadFramedPacket(ms);
+                VesselProtoPacket unpacked = PacketSerializer.DeserializeVesselProto(pkt.Payload);
+                Assert(unpacked.BodyName == "Jool" && unpacked.ProtoNodeText == "VESSEL {}", "VesselProto BodyName Roundtrip");
             }
         }
 

@@ -32,6 +32,7 @@ namespace KSPCoop.Shared
         public string ActiveVesselId { get; set; } = string.Empty;
         public string ActiveVesselName { get; set; } = string.Empty;
         public CoPilotRole RoleInActiveVessel { get; set; } = CoPilotRole.Pilot;
+        public int PingMs { get; set; } = -1;
     }
 
     /// <summary>
@@ -183,6 +184,7 @@ namespace KSPCoop.Shared
         public string VesselId { get; set; }
         public string VesselName { get; set; }
         public string VesselType { get; set; } // Ship, Station, Lander, Probe, Rover, Base, Debris, EVA
+        public string BodyName { get; set; } = string.Empty;
         public double ModifiedUtc { get; set; }
         public string ProtoNodeText { get; set; }
     }
@@ -198,6 +200,7 @@ namespace KSPCoop.Shared
         public double MissionTime;
         public VesselSyncMode SyncMode;
         public int BodyIndex;
+        public string BodyName = string.Empty;
         public string Situation; // LANDED, SPLASHED, PRELAUNCH, FLYING, SUB_ORBITAL, ORBITING, ESCAPING, DOCKED
         public string LandedAt = string.Empty; // e.g. "LaunchPad", "Runway" (for remote occupancy tracking without blocking local spawns)
         public double Latitude;

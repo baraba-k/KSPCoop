@@ -25,7 +25,7 @@ namespace KSPCoop.Shared
     public static class PacketSerializer
     {
         public const int MaxPacketSize = 16 * 1024 * 1024; // 16 MB for full Career/Vessel ConfigNode snapshots
-        public const int ProtocolVersion = 5;
+        public const int ProtocolVersion = 6;
 
         public static byte[] FramePacket(PacketType type, Action<BinaryWriter> writePayload)
         {
@@ -175,6 +175,7 @@ namespace KSPCoop.Shared
                     WriteString(bw, p.ActiveVesselId);
                     WriteString(bw, p.ActiveVesselName);
                     bw.Write((byte)p.RoleInActiveVessel);
+                    bw.Write(p.PingMs);
                 }
             });
         }
@@ -195,11 +196,47 @@ namespace KSPCoop.Shared
                         SceneName = br.ReadString(),
                         ActiveVesselId = br.ReadString(),
                         ActiveVesselName = br.ReadString(),
-                        RoleInActiveVessel = (CoPilotRole)br.ReadByte()
+                        RoleInActiveVessel = (CoPilotRole)br.ReadByte(),
+                        PingMs = br.ReadInt32()
                     });
                 }
             }
             return list;
+        }
+
+        public static byte[] SerializeChatMessage(string sender, string text, bool isSystem = false)
+        {
+            return FramePacket(PacketType.ChatMessage, bw =>
+            {
+                WriteString(bw, sender ?? string.Empty);
+                WriteString(bw, text ?? string.Empty);
+                bw.Write(isSystem);
+            });
+        }
+
+        public static void DeserializeChatMessage(byte[] payload, out string sender, out string text, out bool isSystem)
+        {
+            using (var ms = new MemoryStream(payload))
+            using (var br = new BinaryReader(ms, Encoding.UTF8))
+            {
+                sender = br.ReadString();
+                text = br.ReadString();
+                isSystem = br.ReadBoolean();
+            }
+        }
+
+        public static byte[] SerializePing(long timestamp)
+        {
+            return FramePacket(PacketType.Ping, bw => bw.Write(timestamp));
+        }
+
+        public static long DeserializePing(byte[] payload)
+        {
+            using (var ms = new MemoryStream(payload))
+            using (var br = new BinaryReader(ms, Encoding.UTF8))
+            {
+                return br.ReadInt64();
+            }
         }
 
         // --- Career Snapshot & Delta ---
@@ -492,6 +529,7 @@ namespace KSPCoop.Shared
                 WriteString(bw, vp.VesselId);
                 WriteString(bw, vp.VesselName);
                 WriteString(bw, vp.VesselType);
+                WriteString(bw, vp.BodyName ?? string.Empty);
                 bw.Write(vp.ModifiedUtc);
                 bw.Write(gzBytes.Length);
                 bw.Write(gzBytes);
@@ -508,6 +546,7 @@ namespace KSPCoop.Shared
                     VesselId = br.ReadString(),
                     VesselName = br.ReadString(),
                     VesselType = br.ReadString(),
+                    BodyName = br.ReadString(),
                     ModifiedUtc = br.ReadDouble()
                 };
                 int gzLen = br.ReadInt32();
@@ -529,6 +568,7 @@ namespace KSPCoop.Shared
                 bw.Write(v.MissionTime);
                 bw.Write((byte)v.SyncMode);
                 bw.Write(v.BodyIndex);
+                WriteString(bw, v.BodyName ?? string.Empty);
                 WriteString(bw, v.Situation);
                 WriteString(bw, v.LandedAt);
                 bw.Write(v.Latitude);
@@ -577,6 +617,7 @@ namespace KSPCoop.Shared
                     MissionTime = br.ReadDouble(),
                     SyncMode = (VesselSyncMode)br.ReadByte(),
                     BodyIndex = br.ReadInt32(),
+                    BodyName = br.ReadString(),
                     Situation = br.ReadString(),
                     LandedAt = br.ReadString(),
                     Latitude = br.ReadDouble(),

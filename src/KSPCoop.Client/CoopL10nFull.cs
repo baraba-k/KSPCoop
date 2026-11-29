@@ -185,6 +185,13 @@ namespace KSPCoop.Client
                 "他に自分の機体はありません。",
                 "没有其他自己的飞行器。",
                 "Nenhuma outra nave sua.");
+
+            Set("AUTO_RECONNECT", "Auto-reconnect", "Автопереподключение", "Reconexión automática", "Automatisch neu verbinden", "Reconnexion auto", "Riconnessione automatica", "自動再接続", "自动重连", "Reconexão automática");
+            Set("STATUS_RECONNECTING", "Reconnecting ({0}/5)...", "Переподключение ({0}/5)...", "Reconectando ({0}/5)...", "Verbinde neu ({0}/5)...", "Reconnexion ({0}/5)...", "Riconnessione ({0}/5)...", "再接続中 ({0}/5)...", "正在重连（{0}/5）...", "Reconectando ({0}/5)...");
+            Set("AUTO_ACCEPT_WARP", "Auto-accept warp", "Автосогласие на варп", "Aceptar warp automáticamente", "Warp automatisch akzeptieren", "Accepter le warp automatiquement", "Accetta warp automaticamente", "ワープを自動承認", "自动同意时间加速", "Aceitar warp automaticamente");
+            Set("CHAT_TITLE", "Chat", "Чат", "Chat", "Chat", "Chat", "Chat", "チャット", "聊天", "Bate-papo");
+            Set("CHAT_SEND", "Send", "Отправить", "Enviar", "Senden", "Envoyer", "Invia", "送信", "发送", "Enviar");
+            Set("CHAT_HINT", "Message...", "Сообщение...", "Mensaje...", "Nachricht...", "Message...", "Messaggio...", "メッセージ...", "消息...", "Mensagem...");
         }
     }
 }

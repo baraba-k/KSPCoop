@@ -23,6 +23,8 @@ namespace KSPCoop.Shared
         public CoPilotRole RoleInActiveVessel { get; set; } = CoPilotRole.Pilot;
         public object SendLock { get; } = new object();
         public long LastCareerRevisionAck { get; set; }
+        public long LastPingSentTicks { get; set; }
+        public int PingMs { get; set; } = -1;
 
         public PlayerInfo ToPlayerInfo()
         {
@@ -33,7 +35,8 @@ namespace KSPCoop.Shared
                 SceneName = SceneName ?? "SpaceCenter",
                 ActiveVesselId = ActiveVesselId ?? string.Empty,
                 ActiveVesselName = ActiveVesselName ?? string.Empty,
-                RoleInActiveVessel = RoleInActiveVessel
+                RoleInActiveVessel = RoleInActiveVessel,
+                PingMs = PingMs
             };
         }
     }
@@ -62,10 +65,12 @@ namespace KSPCoop.Shared
         private volatile bool _running;
         private Thread _acceptThread;
         private Thread _tickThread;
+        private Timer _pingTimer;
 
         private int _nextPlayerId = 0;
         private readonly object _stateLock = new object();
         private readonly ConcurrentDictionary<int, ClientSession> _clients = new ConcurrentDictionary<int, ClientSession>();
+        private readonly HashSet<string> _bannedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public bool IsRunning => _running;
         public string BindIp => _bindIp;
@@ -231,6 +236,8 @@ namespace KSPCoop.Shared
             _tickThread = new Thread(TickLoop) { IsBackground = true, Name = "KSPCoop-Tick" };
             _tickThread.Start();
 
+            _pingTimer = new Timer(_ => SendPings(), null, 3000, 3000);
+
             Log($"KSPCoop Server started on {_bindIp}:{BoundPort} (Password protected: {HasPassword})");
         }
 
@@ -238,6 +245,8 @@ namespace KSPCoop.Shared
         {
             if (!_running) return;
             _running = false;
+            try { _pingTimer?.Dispose(); } catch { }
+            _pingTimer = null;
 
             if (!string.IsNullOrEmpty(PersistenceFilePath))
             {
@@ -448,6 +457,81 @@ namespace KSPCoop.Shared
             BroadcastPlayerList();
         }
 
+        public bool ExecuteAdminCommand(string line)
+        {
+            if (string.IsNullOrWhiteSpace(line)) return false;
+            string[] parts = line.Trim().Split(new[] { ' ' }, 3, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0) return false;
+            string command = parts[0].ToLowerInvariant();
+
+            switch (command)
+            {
+                case "help":
+                    Log("Commands: help, players, kick <id|name> [reason], ban <name>, unban <name>, say <text>, save, stop");
+                    return false;
+                case "players":
+                    foreach (var session in _clients.Values)
+                    {
+                        if (session.Authenticated)
+                            Log($"  {session.PlayerId}: {session.PlayerName} [{session.SceneName}] ping={session.PingMs}ms");
+                    }
+                    return false;
+                case "kick":
+                    if (parts.Length < 2) { Log("Usage: kick <id|name> [reason]"); return false; }
+                    KickByToken(parts[1], parts.Length > 2 ? parts[2] : "Kicked by admin");
+                    return false;
+                case "ban":
+                    if (parts.Length < 2) { Log("Usage: ban <name>"); return false; }
+                    lock (_stateLock) _bannedNames.Add(parts[1]);
+                    KickByToken(parts[1], "Banned by admin");
+                    Log($"Player {parts[1]} banned for this server session.");
+                    return false;
+                case "unban":
+                    if (parts.Length < 2) { Log("Usage: unban <name>"); return false; }
+                    lock (_stateLock) _bannedNames.Remove(parts[1]);
+                    Log($"Player {parts[1]} unbanned.");
+                    return false;
+                case "say":
+                    if (parts.Length < 2) { Log("Usage: say <text>"); return false; }
+                    SendSystemChat(parts[1]);
+                    return false;
+                case "save":
+                    if (!string.IsNullOrEmpty(PersistenceFilePath))
+                        SaveStateToDisk(PersistenceFilePath);
+                    Log("State saved.");
+                    return false;
+                case "stop":
+                    return true;
+                default:
+                    Log($"Unknown command '{command}'. Type 'help'.");
+                    return false;
+            }
+        }
+
+        private void KickByToken(string token, string reason)
+        {
+            int id;
+            bool byId = int.TryParse(token, out id);
+            foreach (var session in _clients.Values)
+            {
+                if (!session.Authenticated) continue;
+                if ((byId && session.PlayerId == id) ||
+                    (!byId && string.Equals(session.PlayerName, token, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Log($"Kicking {session.PlayerName}: {reason}");
+                    try { session.Tcp?.Close(); } catch { }
+                    return;
+                }
+            }
+            Log($"Player '{token}' not found.");
+        }
+
+        private void SendSystemChat(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            Broadcast(PacketSerializer.SerializeChatMessage("Server", text, true));
+        }
+
         private List<int> GetAuthenticatedPlayerIds()
         {
             var ids = new List<int>();
@@ -457,6 +541,40 @@ namespace KSPCoop.Shared
                     ids.Add(c.PlayerId);
             }
             return ids;
+        }
+
+        private void SendPings()
+        {
+            if (!_running) return;
+            long now = DateTime.UtcNow.Ticks;
+            foreach (var session in _clients.Values)
+            {
+                if (!session.Authenticated) continue;
+                session.LastPingSentTicks = now;
+                SendTo(session, PacketSerializer.SerializePing(now));
+            }
+        }
+
+        private void HandlePong(ClientSession session, byte[] payload)
+        {
+            long sent = PacketSerializer.DeserializePing(payload);
+            if (sent <= 0) return;
+            long elapsed = DateTime.UtcNow.Ticks - sent;
+            if (elapsed < 0 || elapsed > TimeSpan.TicksPerMinute) return;
+            session.PingMs = (int)Math.Max(0, elapsed / TimeSpan.TicksPerMillisecond);
+            BroadcastPlayerList();
+        }
+
+        private void HandleChat(ClientSession session, byte[] payload)
+        {
+            string sender;
+            string text;
+            bool isSystem;
+            PacketSerializer.DeserializeChatMessage(payload, out sender, out text, out isSystem);
+            if (string.IsNullOrWhiteSpace(text)) return;
+            text = text.Trim();
+            if (text.Length > 240) text = text.Substring(0, 240);
+            Broadcast(PacketSerializer.SerializeChatMessage(session.PlayerName, text, false));
         }
 
         private void HandlePacket(ClientSession session, NetPacket pkt)
@@ -474,6 +592,12 @@ namespace KSPCoop.Shared
             {
                 case PacketType.Ping:
                     SendTo(session, PacketSerializer.FramePacket(PacketType.Pong, bw => bw.Write(pkt.Payload)));
+                    break;
+                case PacketType.Pong:
+                    HandlePong(session, pkt.Payload);
+                    break;
+                case PacketType.ChatMessage:
+                    HandleChat(session, pkt.Payload);
                     break;
                 case PacketType.PlayerSceneUpdate:
                     HandlePlayerSceneUpdate(session, pkt.Payload);
@@ -544,6 +668,17 @@ namespace KSPCoop.Shared
 
             if (!string.IsNullOrWhiteSpace(name))
                 session.PlayerName = name.Trim();
+
+            bool banned;
+            lock (_stateLock) banned = _bannedNames.Contains(session.PlayerName ?? string.Empty);
+            if (banned)
+            {
+                Log($"Rejected connection from banned player {session.PlayerName}.");
+                SendTo(session, PacketSerializer.SerializeHandshakeResponse(
+                    false, "You are banned from this server.", 0, 0, 1f, 0, false));
+                try { session.Tcp?.Close(); } catch { }
+                return;
+            }
 
             if (clientProtocolVersion != PacketSerializer.ProtocolVersion)
             {
