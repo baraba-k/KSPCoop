@@ -54,6 +54,8 @@ namespace KSPCoop.Tests
             TestUpdateVersionHelper();
             TestSceneAuthorityReleaseAndStaleStateReject();
             TestReconnectNoDuplicateVessels();
+            TestVesselScienceDataRoundtrip();
+            TestVesselScienceDataServerRelayAndLateJoin();
 
             Console.WriteLine("=================================================");
             Console.WriteLine($"Results: {_passed} Passed, {_failed} Failed.");
@@ -1248,6 +1250,200 @@ namespace KSPCoop.Tests
             finally
             {
                 srv.Stop();
+            }
+        }
+
+        private static void TestVesselScienceDataRoundtrip()
+        {
+            Console.WriteLine("\n--- Testing VesselScienceData Serialization Roundtrip ---");
+
+            Assert(PacketSerializer.ProtocolVersion == 9, "ProtocolVersion bumped to 9");
+            Assert((byte)PacketType.VesselScienceData == 29, "PacketType VesselScienceData == 29");
+
+            string expNode = "ScienceData\n{\n\tid = crewReport@KerbinSrfLandedShores\n\tdata = 2.5\n\ttransmit = 1\n\ttriggered = True\n\tcontainer = 123\n}";
+            string labNode1 = "ScienceData\n{\n\tid = temperatureScan@KerbinFlyingLow\n\tdata = 6.0\n\ttransmit = 0.8\n\ttriggered = True\n\tcontainer = 456\n}";
+            string labNode2 = "ScienceData\n{\n\tid = mysteryGoo@KerbinSrfLanded\n\tdata = 10.0\n\ttransmit = 0.5\n\ttriggered = False\n\tcontainer = 457\n}";
+
+            var pkt = new VesselScienceDataPacket
+            {
+                VesselId = "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+                SourcePlayerId = 7
+            };
+
+            var expRec = new ScienceModuleRecord
+            {
+                PartFlightId = 4294967290u,
+                ModuleIndex = 2,
+                Kind = ScienceModuleKind.ModuleScienceExperiment,
+                ScienceDataNodes = new List<string> { expNode }
+            };
+            expRec.DataHash = PacketSerializer.ComputeScienceDataHash(expRec.Kind, expRec.ScienceDataNodes);
+
+            var labRec = new ScienceModuleRecord
+            {
+                PartFlightId = 12345u,
+                ModuleIndex = 5,
+                Kind = ScienceModuleKind.ModuleScienceLab,
+                DataStored = 16.0f,
+                StoredScience = 3.75f,
+                ScienceDataNodes = new List<string> { labNode1, labNode2 }
+            };
+            labRec.DataHash = PacketSerializer.ComputeScienceDataHash(labRec.Kind, labRec.ScienceDataNodes, labRec.DataStored, labRec.StoredScience, true);
+
+            pkt.Records.Add(expRec);
+            pkt.Records.Add(labRec);
+
+            byte[] framed = PacketSerializer.SerializeVesselScienceData(pkt);
+            using (var ms = new MemoryStream(framed))
+            {
+                NetPacket np = PacketSerializer.ReadFramedPacket(ms);
+                Assert(np.Type == PacketType.VesselScienceData, "Framed science packet decodes to VesselScienceData");
+
+                VesselScienceDataPacket dec = PacketSerializer.DeserializeVesselScienceData(np.Payload);
+                Assert(dec.VesselId == pkt.VesselId, "VesselScienceData vesselId roundtrip");
+                Assert(dec.SourcePlayerId == 7, "VesselScienceData source player id roundtrip");
+                Assert(dec.Records.Count == 2, "VesselScienceData record count roundtrip");
+
+                ScienceModuleRecord dExp = dec.Records[0];
+                Assert(dExp.PartFlightId == 4294967290u, "Experiment part flightID (uint) roundtrip above int.MaxValue");
+                Assert(dExp.ModuleIndex == 2, "Experiment module index roundtrip");
+                Assert(dExp.Kind == ScienceModuleKind.ModuleScienceExperiment, "Experiment kind roundtrip");
+                Assert(dExp.ScienceDataNodes.Count == 1 && dExp.ScienceDataNodes[0] == expNode, "Experiment ScienceData node text roundtrip");
+                Assert(dExp.DataHash == expRec.DataHash, "Experiment data hash stable across roundtrip");
+
+                ScienceModuleRecord dLab = dec.Records[1];
+                Assert(dLab.PartFlightId == 12345u && dLab.ModuleIndex == 5, "Lab part/module address roundtrip");
+                Assert(dLab.Kind == ScienceModuleKind.ModuleScienceLab, "Lab kind roundtrip");
+                Assert(Math.Abs(dLab.DataStored - 16.0f) < 0.001f && Math.Abs(dLab.StoredScience - 3.75f) < 0.001f, "Lab stored science floats roundtrip");
+                Assert(dLab.ScienceDataNodes.Count == 2 && dLab.ScienceDataNodes[1] == labNode2, "Lab ScienceData list order preserved");
+                Assert(dLab.DataHash == labRec.DataHash, "Lab data hash stable across roundtrip");
+            }
+
+            // Empty packet must roundtrip without throwing
+            var empty = new VesselScienceDataPacket { VesselId = "empty-vessel", SourcePlayerId = 1 };
+            byte[] emptyFramed = PacketSerializer.SerializeVesselScienceData(empty);
+            using (var ms = new MemoryStream(emptyFramed))
+            {
+                NetPacket np = PacketSerializer.ReadFramedPacket(ms);
+                VesselScienceDataPacket dec = PacketSerializer.DeserializeVesselScienceData(np.Payload);
+                Assert(dec.Records.Count == 0 && dec.VesselId == "empty-vessel", "Empty science packet roundtrip");
+            }
+
+            // Hash must change when the science data changes
+            var changedRec = new ScienceModuleRecord
+            {
+                Kind = ScienceModuleKind.ModuleScienceExperiment,
+                ScienceDataNodes = new List<string> { expNode, labNode1 }
+            };
+            string h1 = PacketSerializer.ComputeScienceDataHash(expRec.Kind, expRec.ScienceDataNodes);
+            string h2 = PacketSerializer.ComputeScienceDataHash(changedRec.Kind, changedRec.ScienceDataNodes);
+            Assert(h1 != h2, "Science data hash changes when data list changes");
+        }
+
+        private static void TestVesselScienceDataServerRelayAndLateJoin()
+        {
+            Console.WriteLine("\n--- Testing VesselScienceData Server Relay, Merge & Late Join ---");
+
+            var server = new CoopServer("127.0.0.1", 0, string.Empty);
+            server.Start();
+            const string vid = "sci-vessel-1";
+            try
+            {
+                using (var tcp1 = new TcpClient())
+                using (var tcp2 = new TcpClient())
+                {
+                    tcp1.Connect("127.0.0.1", server.BoundPort);
+                    tcp2.Connect("127.0.0.1", server.BoundPort);
+                    var s1 = tcp1.GetStream();
+                    var s2 = tcp2.GetStream();
+
+                    byte[] hs1 = PacketSerializer.SerializeHandshakeRequest("SciPilot1", string.Empty);
+                    s1.Write(hs1, 0, hs1.Length);
+                    PacketSerializer.ReadFramedPacket(s1); // HandshakeResponse
+                    PacketSerializer.ReadFramedPacket(s1); // Career snapshot
+
+                    byte[] hs2 = PacketSerializer.SerializeHandshakeRequest("SciPilot2", string.Empty);
+                    s2.Write(hs2, 0, hs2.Length);
+                    PacketSerializer.ReadFramedPacket(s2); // HandshakeResponse
+
+                    var expRec = new ScienceModuleRecord
+                    {
+                        PartFlightId = 777u,
+                        ModuleIndex = 1,
+                        Kind = ScienceModuleKind.ModuleScienceExperiment,
+                        ScienceDataNodes = new List<string> { "ScienceData\n{\n\tid = crewReport@Kerbin\n\tdata = 2\n}" }
+                    };
+                    expRec.DataHash = PacketSerializer.ComputeScienceDataHash(expRec.Kind, expRec.ScienceDataNodes);
+
+                    var send = new VesselScienceDataPacket { VesselId = vid, SourcePlayerId = 1 };
+                    send.Records.Add(expRec);
+                    byte[] framed = PacketSerializer.SerializeVesselScienceData(send);
+                    s1.Write(framed, 0, framed.Length);
+
+                    bool relayed = false;
+                    for (int i = 0; i < 6; i++)
+                    {
+                        NetPacket pkt = PacketSerializer.ReadFramedPacket(s2);
+                        if (pkt != null && pkt.Type == PacketType.VesselScienceData)
+                        {
+                            var dec = PacketSerializer.DeserializeVesselScienceData(pkt.Payload);
+                            if (dec.VesselId == vid && dec.Records.Count == 1 && dec.Records[0].PartFlightId == 777u)
+                            {
+                                relayed = true;
+                                break;
+                            }
+                        }
+                    }
+                    Assert(relayed, "Science packet relayed to other authenticated client, not back to sender");
+
+                    // Second changed record for the SAME vessel - server must keep both (merge).
+                    var labRec = new ScienceModuleRecord
+                    {
+                        PartFlightId = 888u,
+                        ModuleIndex = 2,
+                        Kind = ScienceModuleKind.ModuleScienceLab,
+                        DataStored = 5f,
+                        StoredScience = 1f,
+                        ScienceDataNodes = new List<string> { "ScienceData\n{\n\tid = tempScan@Kerbin\n\tdata = 5\n}" }
+                    };
+                    labRec.DataHash = PacketSerializer.ComputeScienceDataHash(labRec.Kind, labRec.ScienceDataNodes, labRec.DataStored, labRec.StoredScience, true);
+                    var send2 = new VesselScienceDataPacket { VesselId = vid, SourcePlayerId = 1 };
+                    send2.Records.Add(labRec);
+                    byte[] framed2 = PacketSerializer.SerializeVesselScienceData(send2);
+                    s1.Write(framed2, 0, framed2.Length);
+                    System.Threading.Thread.Sleep(60);
+                    // drain tcp2 relay
+                    while (s2.DataAvailable) PacketSerializer.ReadFramedPacket(s2);
+
+                    // Late joiner: new client must receive the merged stored records (both) after handshake.
+                    using (var tcp3 = new TcpClient())
+                    {
+                        tcp3.Connect("127.0.0.1", server.BoundPort);
+                        var s3 = tcp3.GetStream();
+                        byte[] hs3 = PacketSerializer.SerializeHandshakeRequest("SciLateJoiner", string.Empty);
+                        s3.Write(hs3, 0, hs3.Length);
+                        System.Threading.Thread.Sleep(80);
+
+                        var parts = new List<uint>();
+                        while (s3.DataAvailable)
+                        {
+                            NetPacket pkt = PacketSerializer.ReadFramedPacket(s3);
+                            if (pkt != null && pkt.Type == PacketType.VesselScienceData)
+                            {
+                                var dec = PacketSerializer.DeserializeVesselScienceData(pkt.Payload);
+                                if (dec.VesselId == vid)
+                                {
+                                    foreach (var r in dec.Records) parts.Add(r.PartFlightId);
+                                }
+                            }
+                        }
+                        Assert(parts.Contains(777u) && parts.Contains(888u), "Late joiner receives merged stored science records for vessel");
+                    }
+                }
+            }
+            finally
+            {
+                server.Stop();
             }
         }
     }

@@ -25,7 +25,7 @@ namespace KSPCoop.Shared
     public static class PacketSerializer
     {
         public const int MaxPacketSize = 16 * 1024 * 1024; // 16 MB for full Career/Vessel ConfigNode snapshots
-        public const int ProtocolVersion = 8;
+        public const int ProtocolVersion = 9;
 
         public static byte[] FramePacket(PacketType type, Action<BinaryWriter> writePayload)
         {
@@ -755,6 +755,111 @@ namespace KSPCoop.Shared
                     VotesFor = br.ReadInt32(),
                     VotesRequired = br.ReadInt32()
                 };
+            }
+        }
+
+        // --- Per-Vessel Science Data ---
+
+        public static byte[] SerializeVesselScienceData(VesselScienceDataPacket pkt)
+        {
+            var records = pkt?.Records ?? new List<ScienceModuleRecord>();
+            return FramePacket(PacketType.VesselScienceData, bw =>
+            {
+                WriteString(bw, pkt?.VesselId ?? string.Empty);
+                bw.Write(pkt?.SourcePlayerId ?? 0);
+                bw.Write(records.Count);
+                for (int i = 0; i < records.Count; i++)
+                {
+                    ScienceModuleRecord r = records[i];
+                    if (r == null)
+                    {
+                        bw.Write(0u);
+                        bw.Write(-1);
+                        bw.Write((byte)ScienceModuleKind.ModuleScienceExperiment);
+                        bw.Write(0);
+                        continue;
+                    }
+                    bw.Write(r.PartFlightId);
+                    bw.Write(r.ModuleIndex);
+                    bw.Write((byte)r.Kind);
+                    bw.Write(r.DataStored);
+                    bw.Write(r.StoredScience);
+                    var nodes = r.ScienceDataNodes ?? new List<string>();
+                    bw.Write(nodes.Count);
+                    for (int n = 0; n < nodes.Count; n++)
+                        WriteString(bw, nodes[n] ?? string.Empty);
+                }
+            });
+        }
+
+        public static VesselScienceDataPacket DeserializeVesselScienceData(byte[] payload)
+        {
+            var pkt = new VesselScienceDataPacket();
+            using (var ms = new MemoryStream(payload))
+            using (var br = new BinaryReader(ms, Encoding.UTF8))
+            {
+                pkt.VesselId = br.ReadString();
+                pkt.SourcePlayerId = br.ReadInt32();
+                int count = br.ReadInt32();
+                for (int i = 0; i < count; i++)
+                {
+                    var rec = new ScienceModuleRecord
+                    {
+                        PartFlightId = br.ReadUInt32(),
+                        ModuleIndex = br.ReadInt32(),
+                        Kind = (ScienceModuleKind)br.ReadByte()
+                    };
+                    rec.DataStored = br.ReadSingle();
+                    rec.StoredScience = br.ReadSingle();
+                    int nodeCount = br.ReadInt32();
+                    for (int n = 0; n < nodeCount; n++)
+                    {
+                        rec.ScienceDataNodes.Add(br.ReadString());
+                    }
+                    rec.DataHash = ComputeScienceDataHash(rec.Kind, rec.ScienceDataNodes,
+                        rec.DataStored, rec.StoredScience, rec.Kind == ScienceModuleKind.ModuleScienceLab);
+                    pkt.Records.Add(rec);
+                }
+            }
+            return pkt;
+        }
+
+        /// <summary>
+        /// Stable hash for a set of serialized ScienceData nodes plus optional lab floats.
+        /// Used for change detection and echo suppression. Order-sensitive and culture-invariant.
+        /// </summary>
+        public static string ComputeScienceDataHash(ScienceModuleKind kind, IList<string> nodes)
+        {
+            return ComputeScienceDataHash(kind, nodes, 0f, 0f, false);
+        }
+
+        public static string ComputeScienceDataHash(ScienceModuleKind kind, IList<string> nodes, float dataStored, float storedScience, bool includeLabFloats)
+        {
+            var sb = new StringBuilder(128);
+            sb.Append((byte)kind).Append('|');
+            if (includeLabFloats)
+            {
+                sb.Append(dataStored.ToString("R", System.Globalization.CultureInfo.InvariantCulture)).Append('|');
+                sb.Append(storedScience.ToString("R", System.Globalization.CultureInfo.InvariantCulture)).Append('|');
+            }
+            if (nodes != null)
+            {
+                for (int i = 0; i < nodes.Count; i++)
+                {
+                    sb.Append(nodes[i] ?? string.Empty).Append(';');
+                }
+            }
+
+            unchecked
+            {
+                ulong h = 1469598103934665603UL;
+                string s = sb.ToString();
+                for (int i = 0; i < s.Length; i++)
+                {
+                    h ^= s[i];
+                    h *= 1099511628211UL;
+                }
+                return h.ToString("x16");
             }
         }
     }

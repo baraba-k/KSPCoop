@@ -31,6 +31,7 @@ namespace KSPCoop.Shared
         UniverseChecksum = 26,      // Periodic vessel-ID + UTC parity check
         VesselProtoRequest = 27,    // Request fresh ProtoVessel snapshot from owner
         VesselDockMerge = 28,       // Two vessels docked into one surviving vessel
+        VesselScienceData = 29,     // Per-vessel sync of science module ScienceData (experiments & lab)
 
         // Co-Piloting (Shared Vessel Control)
         CoPilotJoinVessel = 30,

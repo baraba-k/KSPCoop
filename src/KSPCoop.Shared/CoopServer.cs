@@ -103,6 +103,11 @@ namespace KSPCoop.Shared
         private readonly Dictionary<string, int> _vesselAuthority = new Dictionary<string, int>();
         private readonly Dictionary<string, VesselStatePacket> _vesselStates = new Dictionary<string, VesselStatePacket>();
 
+        // Latest per-vessel science-module data, keyed by vesselId -> list of ScienceModuleRecords.
+        // Used to bring a late-joining client up to date without re-syncing the whole carrier.
+        private readonly Dictionary<string, List<ScienceModuleRecord>> _vesselScienceData =
+            new Dictionary<string, List<ScienceModuleRecord>>();
+
         // Co-Piloting State: vesselId -> (playerId -> Role)
         private readonly Dictionary<string, Dictionary<int, CoPilotRole>> _coPilotRoles = new Dictionary<string, Dictionary<int, CoPilotRole>>();
         private readonly HashSet<string> _mergedAbsorbedVessels = new HashSet<string>();
@@ -421,6 +426,7 @@ namespace KSPCoop.Shared
                     {
                         _protoVessels.Remove(vid);
                         _vesselStates.Remove(vid);
+                        _vesselScienceData.Remove(vid);
                         _coPilotRoles.Remove(vid);
                         abandonedPrelaunchVids.Add(vid);
                     }
@@ -635,6 +641,9 @@ namespace KSPCoop.Shared
                 case PacketType.VesselDockMerge:
                     HandleVesselDockMerge(session, pkt.Payload);
                     break;
+                case PacketType.VesselScienceData:
+                    HandleVesselScienceData(session, pkt.Payload);
+                    break;
                 case PacketType.CoPilotJoinVessel:
                     HandleCoPilotJoin(session, pkt.Payload);
                     break;
@@ -757,6 +766,8 @@ namespace KSPCoop.Shared
                 {
                     SendTo(session, PacketSerializer.SerializeVesselState(vs));
                 }
+
+                SendStoredVesselScienceTo(session);
             }
 
             BroadcastPlayerList();
@@ -806,6 +817,7 @@ namespace KSPCoop.Shared
                                 _vesselAuthority.Remove(oldVid);
                                 _protoVessels.Remove(oldVid);
                                 _vesselStates.Remove(oldVid);
+                                _vesselScienceData.Remove(oldVid);
                                 _coPilotRoles.Remove(oldVid);
                                 removedPrelaunch.Add(oldVid);
                             }
@@ -838,6 +850,19 @@ namespace KSPCoop.Shared
                     {
                         if (vs.OwnerPlayerId != session.PlayerId)
                             SendTo(session, PacketSerializer.SerializeVesselState(vs));
+                    }
+
+                    if (!string.IsNullOrEmpty(newVesselId)
+                        && _vesselScienceData.TryGetValue(newVesselId, out var sciRecords)
+                        && sciRecords != null && sciRecords.Count > 0)
+                    {
+                        var sciPkt = new VesselScienceDataPacket
+                        {
+                            VesselId = newVesselId,
+                            SourcePlayerId = 0,
+                            Records = sciRecords
+                        };
+                        SendTo(session, PacketSerializer.SerializeVesselScienceData(sciPkt));
                     }
                 }
 
@@ -1129,6 +1154,7 @@ namespace KSPCoop.Shared
                 _protoVessels.Remove(vesselId);
                 _vesselAuthority.Remove(vesselId);
                 _vesselStates.Remove(vesselId);
+                _vesselScienceData.Remove(vesselId);
                 _coPilotRoles.Remove(vesselId);
 
                 foreach (var c in _clients.Values)
@@ -1198,6 +1224,7 @@ namespace KSPCoop.Shared
                 _protoVessels.Remove(pkt.AbsorbedVesselId);
                 _vesselAuthority.Remove(pkt.AbsorbedVesselId);
                 _vesselStates.Remove(pkt.AbsorbedVesselId);
+                _vesselScienceData.Remove(pkt.AbsorbedVesselId);
                 _coPilotRoles.Remove(pkt.AbsorbedVesselId);
 
                 if (pkt.MergedProto != null)
@@ -1268,6 +1295,68 @@ namespace KSPCoop.Shared
             }
 
             BroadcastExcept(session.PlayerId, PacketSerializer.SerializeVesselState(state));
+        }
+
+        private void HandleVesselScienceData(ClientSession session, byte[] payload)
+        {
+            VesselScienceDataPacket pkt = PacketSerializer.DeserializeVesselScienceData(payload);
+            if (pkt == null || string.IsNullOrEmpty(pkt.VesselId))
+                return;
+
+            pkt.SourcePlayerId = session.PlayerId;
+
+            lock (_stateLock)
+            {
+                if (_vesselAuthority.TryGetValue(pkt.VesselId, out int scienceOwner) &&
+                    scienceOwner != 0 && scienceOwner != session.PlayerId)
+                {
+                    Log($"Blocked science data for {pkt.VesselId} from {session.PlayerName}: not the control owner.");
+                    return;
+                }
+
+                // Clients send only the changed records for a vessel, so merge by
+                // (partFlightId, moduleIndex) instead of replacing the whole set. That keeps
+                // previously stored, still-valid records available for late joiners.
+                if (!_vesselScienceData.TryGetValue(pkt.VesselId, out var stored) || stored == null)
+                {
+                    stored = new List<ScienceModuleRecord>();
+                    _vesselScienceData[pkt.VesselId] = stored;
+                }
+                var incoming = pkt.Records ?? new List<ScienceModuleRecord>();
+                for (int i = 0; i < incoming.Count; i++)
+                {
+                    ScienceModuleRecord rec = incoming[i];
+                    if (rec == null) continue;
+                    int existing = stored.FindIndex(s => s != null
+                        && s.PartFlightId == rec.PartFlightId
+                        && s.ModuleIndex == rec.ModuleIndex);
+                    if (existing >= 0)
+                        stored[existing] = rec;
+                    else
+                        stored.Add(rec);
+                }
+            }
+
+            BroadcastExcept(session.PlayerId, PacketSerializer.SerializeVesselScienceData(pkt));
+        }
+
+        private void SendStoredVesselScienceTo(ClientSession session)
+        {
+            lock (_stateLock)
+            {
+                foreach (var kv in _vesselScienceData)
+                {
+                    if (string.IsNullOrEmpty(kv.Key) || kv.Value == null || kv.Value.Count == 0)
+                        continue;
+                    var pkt = new VesselScienceDataPacket
+                    {
+                        VesselId = kv.Key,
+                        SourcePlayerId = 0,
+                        Records = kv.Value
+                    };
+                    SendTo(session, PacketSerializer.SerializeVesselScienceData(pkt));
+                }
+            }
         }
 
         private void HandleAuthorityRequest(ClientSession session, byte[] payload)
