@@ -229,6 +229,9 @@ namespace KSPCoop.Client
             GameEvents.onPartCouple.Add(OnPartCouple);
             GameEvents.onDockingComplete.Add(OnDockingComplete);
             GameEvents.onVesselsUndocking.Add(OnVesselsUndocking);
+            GameEvents.onPartRepaired.Add(OnPartRepaired);
+            GameEvents.onPartFailure.Add(OnPartFailed);
+            GameEvents.onWheelRepaired.Add(OnPartRepaired);
             GameEvents.onCrewOnEva.Add(OnCrewOnEva);
             GameEvents.onCrewBoardVessel.Add(OnCrewBoardVessel);
             GameEvents.OnRevertToLaunchFlightState.Add(OnRevertFlightState);
@@ -254,6 +257,9 @@ namespace KSPCoop.Client
             GameEvents.onPartCouple.Remove(OnPartCouple);
             GameEvents.onDockingComplete.Remove(OnDockingComplete);
             GameEvents.onVesselsUndocking.Remove(OnVesselsUndocking);
+            GameEvents.onPartRepaired.Remove(OnPartRepaired);
+            GameEvents.onPartFailure.Remove(OnPartFailed);
+            GameEvents.onWheelRepaired.Remove(OnPartRepaired);
             GameEvents.onCrewOnEva.Remove(OnCrewOnEva);
             GameEvents.onCrewBoardVessel.Remove(OnCrewBoardVessel);
             GameEvents.OnRevertToLaunchFlightState.Remove(OnRevertFlightState);
@@ -4161,6 +4167,16 @@ namespace KSPCoop.Client
             _pendingProtoSendAt[vid] = Time.unscaledTime + delay;
         }
 
+        private void OnPartRepaired(Part part)
+        {
+            SchedulePartStateSync(part?.vessel, 0.1f);
+        }
+
+        private void OnPartFailed(Part part)
+        {
+            SchedulePartStateSync(part?.vessel, 0.1f);
+        }
+
         private void OnCrewOnEva(GameEvents.FromToAction<Part, Part> data)
         {
             if (HighLogic.LoadedScene != GameScenes.FLIGHT || !_net.IsConnected) return;
@@ -4397,6 +4413,14 @@ namespace KSPCoop.Client
             if (HighLogic.LoadedScene != GameScenes.FLIGHT || !_net.IsConnected) return;
             if (oldV != null) QuarantineVessel(oldV.id.ToString(), 1.0f);
             if (newV != null) QuarantineVessel(newV.id.ToString(), 1.0f);
+
+            string oldVid = oldV != null ? oldV.id.ToString() : string.Empty;
+            string newVid = newV != null ? newV.id.ToString() : string.Empty;
+            if (IsActingAsCoPilotOn(oldVid) || IsActingAsCoPilotOn(newVid))
+            {
+                SetCoPilotTarget(string.Empty);
+                OnCoPilotVesselLost?.Invoke(!string.IsNullOrEmpty(oldVid) ? oldVid : newVid, false);
+            }
             if (oldV != null && HasAuthority(oldV.id.ToString()))
             {
                 SendVesselProto(oldV);
@@ -4404,7 +4428,6 @@ namespace KSPCoop.Client
             if (newV != null)
             {
                 TuneVesselRanges(newV);
-                string newVid = newV.id.ToString();
                 if (!HasAuthority(newVid) || IsActingAsCoPilotOn(newVid))
                 {
                     // Keep co-pilot status clear if separated
