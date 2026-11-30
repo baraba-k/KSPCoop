@@ -1316,6 +1316,7 @@ namespace KSPCoop.Shared
         {
             var state = PacketSerializer.DeserializeVesselState(payload);
             if (state == null || string.IsNullOrEmpty(state.VesselId)) return;
+            state.PingSec = Math.Max(0f, session.PingMs / 1000f);
             lock (_stateLock)
             {
                 if (_vesselAuthority.TryGetValue(state.VesselId, out int owner) && owner != 0 && owner != session.PlayerId)

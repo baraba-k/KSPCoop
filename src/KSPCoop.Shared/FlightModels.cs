@@ -197,6 +197,7 @@ namespace KSPCoop.Shared
         public int OwnerPlayerId;
         public long SequenceNumber;
         public double UniversalTime;
+        public float PingSec;
         public double MissionTime;
         public VesselSyncMode SyncMode;
         public int BodyIndex;

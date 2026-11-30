@@ -52,6 +52,7 @@ namespace KSPCoop.Client
             public int OwnerPlayerId;
             public long SequenceNumber;
             public double PacketUt;
+            public float PingSec;
             public float ReceivedUnscaledTime;
             public float Throttle;
             public string Situation = string.Empty;
@@ -139,6 +140,8 @@ namespace KSPCoop.Client
             public readonly Queue<InterpolationTarget> Queue = new Queue<InterpolationTarget>();
             public float Frame = 1f;
             public double Duration = 0.05;
+            public double Extra;
+            public double TimeDifference;
 
             public void Enqueue(InterpolationTarget t)
             {
@@ -163,9 +166,13 @@ namespace KSPCoop.Client
                 {
                     Current = Target;
                     Target = Queue.Dequeue();
-                    Duration = Target.PacketUt - Current.PacketUt;
-                    if (Duration <= 0.001 || Duration > 1.0) Duration = 0.05;
-                    if (Queue.Count > 3) Duration *= 0.6;
+                    double baseDuration = Target.PacketUt - Current.PacketUt;
+                    if (baseDuration <= 0.001 || baseDuration > 1.0) baseDuration = 0.05;
+                    double offset = Mathf.Clamp(2f * Current.PingSec, 0.25f, 2.5f);
+                    TimeDifference = Planetarium.GetUniversalTime() - Current.PacketUt - offset;
+                    Extra = (TimeDifference > 0 ? -1.0 : 1.0) * GetInterpolationFixFactor(TimeDifference);
+                    Duration = Math.Max(0.02, Math.Min(2.5, baseDuration + Extra));
+                    if (Queue.Count > 6) Duration = Math.Max(0.02, Duration * 0.6);
                     Frame = 0f;
                 }
 
@@ -180,6 +187,17 @@ namespace KSPCoop.Client
                 pos = Vector3d.Lerp(Current.GetWorldPos(), Target.GetWorldPos(), Frame);
                 rot = Quaternion.Slerp(Current.GetWorldRot(), Target.GetWorldRot(), Frame);
                 return true;
+            }
+
+            private static double GetInterpolationFixFactor(double timeDifference)
+            {
+                double errorSeconds = Math.Abs(timeDifference);
+                double errorFrames = errorSeconds / Math.Max(0.001f, Time.fixedDeltaTime);
+                if (errorFrames < 1.0) return 0.0;
+                if (errorFrames <= 2.0) return Time.fixedDeltaTime;
+                if (errorFrames <= 5.0) return Time.fixedDeltaTime * 2.0;
+                if (errorSeconds <= 2.5) return Time.fixedDeltaTime * errorFrames / 2.0;
+                return Time.fixedDeltaTime * errorFrames;
             }
         }
 
@@ -977,12 +995,6 @@ namespace KSPCoop.Client
                     if (HasAuthority(vid))
                     {
                         float now = Time.unscaledTime;
-                        float adaptiveInterval = (active.parts != null && active.parts.Count > 150) ? 0.066f : StateSendInterval;
-                        if (now - _lastStateSendUnscaledTime >= adaptiveInterval)
-                        {
-                            _lastStateSendUnscaledTime = now;
-                            SendActiveVesselState(active);
-                        }
 
                         if (!IsActingAsCoPilotOn(vid) && now - _lastScienceCheckTime >= 1.0f)
                         {
@@ -1044,6 +1056,37 @@ namespace KSPCoop.Client
                     }
                 }
             }
+        }
+
+        public void LateUpdate()
+        {
+            if (HighLogic.LoadedScene != GameScenes.FLIGHT) return;
+            if (_isSceneTransitioning || _net == null || !_net.IsConnected) return;
+            Vessel active = FlightGlobals.ActiveVessel;
+            if (active == null || active.state == Vessel.State.DEAD || !active.loaded) return;
+            string vid = active.id.ToString();
+            if (!HasAuthority(vid)) return;
+
+            bool nearby = false;
+            if (FlightGlobals.VesselsLoaded != null)
+            {
+                for (int i = 0; i < FlightGlobals.VesselsLoaded.Count; i++)
+                {
+                    Vessel other = FlightGlobals.VesselsLoaded[i];
+                    if (other != null && other != active) { nearby = true; break; }
+                }
+            }
+
+            float targetInterval = nearby ? 0.05f : 0.15f;
+            float fixedDt = Math.Max(0.001f, Time.fixedDeltaTime);
+            float interval = Mathf.Max(fixedDt, Mathf.Floor(targetInterval / fixedDt) * fixedDt);
+            if (active.parts != null && active.parts.Count > 150)
+                interval = Mathf.Max(interval, fixedDt * 5f);
+
+            float now = Time.unscaledTime;
+            if (now - _lastStateSendUnscaledTime < interval) return;
+            _lastStateSendUnscaledTime = now;
+            SendActiveVesselState(active);
         }
 
         private static CelestialBody FindBodyByName(string bodyName)
@@ -1339,6 +1382,7 @@ namespace KSPCoop.Client
                 OwnerPlayerId = pkt.OwnerPlayerId,
                 SequenceNumber = pkt.SequenceNumber,
                 PacketUt = pkt.UniversalTime,
+                PingSec = pkt.PingSec,
                 ReceivedUnscaledTime = Time.unscaledTime,
                 Throttle = pkt.MainThrottle,
                 Situation = pkt.Situation
@@ -1763,13 +1807,16 @@ namespace KSPCoop.Client
                     }
                     if (!orbitRebased)
                     {
+                        double localUt = Planetarium.GetUniversalTime();
+                        double lanFix = GetLmpLanFixFactor(v, body, pkt.UniversalTime, localUt);
+                        double maFix = GetLmpMeanAnomalyFixFactor(v, pkt.UniversalTime, localUt);
                         v.orbit.SetOrbit(
                             pkt.Inclination,
                             pkt.Eccentricity,
                             pkt.SemiMajorAxis,
-                            pkt.LongitudeOfAscendingNode,
+                            pkt.LongitudeOfAscendingNode + lanFix,
                             pkt.ArgumentOfPeriapsis,
-                            pkt.MeanAnomalyAtEpoch,
+                            pkt.MeanAnomalyAtEpoch + maFix,
                             pkt.Epoch,
                             body);
                     }
@@ -1956,6 +2003,7 @@ namespace KSPCoop.Client
                 OwnerPlayerId = pkt.OwnerPlayerId,
                 SequenceNumber = pkt.SequenceNumber,
                 PacketUt = pkt.UniversalTime,
+                PingSec = pkt.PingSec,
                 ReceivedUnscaledTime = Time.unscaledTime,
                 Throttle = pkt.MainThrottle,
                 Situation = pkt.Situation
@@ -1987,6 +2035,32 @@ namespace KSPCoop.Client
                 SetVesselWorldPose(v, snapPos, newTarget.GetWorldRot());
                 v.SetWorldVelocity(newTarget.GetWorldRbVel(snapPos));
             }
+        }
+
+        private static double GetLmpLanFixFactor(Vessel v, CelestialBody body, double timestamp, double localUt)
+        {
+            if (v == null || body == null) return 0.0;
+            if (v.situation >= Vessel.Situations.ORBITING) return 0.0;
+            double dayLength = body.rotationPeriod;
+            if (dayLength > 0.0 && timestamp < localUt)
+                return Math.Abs((localUt - timestamp) * 360.0 / dayLength);
+            return 0.0;
+        }
+
+        private static double GetLmpMeanAnomalyFixFactor(Vessel v, double timestamp, double localUt)
+        {
+            if (v == null || v.orbit == null) return 0.0;
+            if (v.situation >= Vessel.Situations.ORBITING) return 0.0;
+            if (v.loaded) return 0.0;
+            if (timestamp < localUt)
+            {
+                try
+                {
+                    return (v.orbit.getObtAtUT(localUt) - v.orbit.getObtAtUT(timestamp)) * v.orbit.meanMotion;
+                }
+                catch { return 0.0; }
+            }
+            return 0.0;
         }
 
         private static void ApplyResourceRatios(Vessel v, VesselStatePacket pkt)

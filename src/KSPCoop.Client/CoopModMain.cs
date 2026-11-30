@@ -854,6 +854,11 @@ namespace KSPCoop.Client
             VesselSync?.FixedUpdate();
         }
 
+        private void LateUpdate()
+        {
+            VesselSync?.LateUpdate();
+        }
+
         private static bool IsGameLoading =>
             HighLogic.LoadedScene == GameScenes.LOADING || HighLogic.LoadedScene == GameScenes.LOADINGBUFFER;
 

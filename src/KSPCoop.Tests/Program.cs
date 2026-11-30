@@ -1259,7 +1259,7 @@ namespace KSPCoop.Tests
         {
             Console.WriteLine("\n--- Testing VesselScienceData Serialization Roundtrip ---");
 
-            Assert(PacketSerializer.ProtocolVersion == 12, "ProtocolVersion bumped to 12");
+            Assert(PacketSerializer.ProtocolVersion == 13, "ProtocolVersion bumped to 13");
             Assert((byte)PacketType.VesselScienceData == 29, "PacketType VesselScienceData == 29");
             Assert((byte)PacketType.VesselResourceData == 30, "PacketType VesselResourceData == 30");
 
