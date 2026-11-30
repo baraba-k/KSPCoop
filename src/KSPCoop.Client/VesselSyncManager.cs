@@ -3654,20 +3654,12 @@ namespace KSPCoop.Client
                 || v.situation == Vessel.Situations.ORBITING
                 || v.situation == Vessel.Situations.ESCAPING;
 
-            // KSP may attach its own renderer when the vessel loads at close range and
-            // that one sometimes stops drawing. Keep OUR renderer visible and switch the
-            // native one off, so the orbit does not disappear when the ships get close.
+            // LMP uses KSP's native OrbitRenderer. Prefer it and only fall back to the
+            // project renderer when the driver has none, so remote orbits behave stock.
             if (v.orbitRenderer != null && v.orbitDriver != null && v.orbitDriver.Renderer != null
                 && v.orbitRenderer != v.orbitDriver.Renderer)
             {
-                v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.OFF;
-            }
-
-            if (v.orbitRenderer != null)
-            {
-                if (isFlightOrOrbit && v.orbitRenderer.drawMode == OrbitRendererBase.DrawMode.OFF)
-                    v.orbitRenderer.drawMode = OrbitRendererBase.DrawMode.REDRAW_AND_RECALCULATE;
-                return false;
+                v.orbitRenderer.drawMode = OrbitRendererBase.DrawMode.OFF;
             }
 
             if (v.orbitDriver != null && v.orbitDriver.Renderer != null)
@@ -3675,6 +3667,13 @@ namespace KSPCoop.Client
                 var renderer = v.orbitDriver.Renderer;
                 if (isFlightOrOrbit && renderer.drawMode == OrbitRendererBase.DrawMode.OFF)
                     renderer.drawMode = OrbitRendererBase.DrawMode.REDRAW_AND_RECALCULATE;
+                return false;
+            }
+
+            if (v.orbitRenderer != null)
+            {
+                if (isFlightOrOrbit && v.orbitRenderer.drawMode == OrbitRendererBase.DrawMode.OFF)
+                    v.orbitRenderer.drawMode = OrbitRendererBase.DrawMode.REDRAW_AND_RECALCULATE;
                 return false;
             }
             if (MapView.fetch != null)
