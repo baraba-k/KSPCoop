@@ -2561,13 +2561,13 @@ namespace KSPCoop.Client
                 if (freshlyUnpacked && !isActive)
                 {
                     SetVesselPartsKinematic(v, true);
-                    SetVesselWorldPose(v, targetWorldPos, targetWorldRot);
+                    SetVesselLmpPose(v, t, targetWorldPos, targetWorldRot);
                 }
 
                 // Between 2km and 50km (if landed/debris): keep packed (on rails) so 3D mesh renders cleanly
                 if (!isActive && !inPhysicsBubble)
                 {
-                    SetVesselWorldPose(v, targetWorldPos, targetWorldRot);
+                    SetVesselLmpPose(v, t, targetWorldPos, targetWorldRot);
                     if (v.loaded)
                         v.SetWorldVelocity(targetWorldVel);
                     v.ctrlState.mainThrottle = t.Throttle;
@@ -2640,7 +2640,7 @@ namespace KSPCoop.Client
                 {
                     ApplyCoPilotTelemetry(v, t);
                     SetVesselPartsKinematic(v, true);
-                    SetVesselWorldPose(v, targetWorldPos, targetWorldRot);
+                    SetVesselLmpPose(v, t, targetWorldPos, targetWorldRot);
                     v.SetWorldVelocity(targetWorldVel);
                     if (t.Situation == "LANDED" || t.Situation == "PRELAUNCH")
                         v.Landed = true;
@@ -2673,7 +2673,7 @@ namespace KSPCoop.Client
                 {
                     v.gravityMultiplier = 0.0;
                     SetVesselPartsKinematic(v, true);
-                    SetVesselWorldPose(v, targetWorldPos, targetWorldRot);
+                    SetVesselLmpPose(v, t, targetWorldPos, targetWorldRot);
                     v.SetWorldVelocity(targetWorldVel);
                 }
 
@@ -2975,6 +2975,71 @@ namespace KSPCoop.Client
                 v.staticPressurekPa = FlightGlobals.getStaticPressure(v.altitude, v.mainBody);
 
             if (v.protoVessel != null && v != FlightGlobals.ActiveVessel)
+            {
+                v.protoVessel.latitude = v.latitude;
+                v.protoVessel.longitude = v.longitude;
+                v.protoVessel.altitude = v.altitude;
+                v.protoVessel.height = v.heightFromTerrain;
+                v.protoVessel.rotation = v.srfRelRotation;
+                if (v.orbit != null)
+                    v.protoVessel.orbitSnapShot = new OrbitSnapshot(v.orbit);
+            }
+        }
+
+        private static void SetVesselLmpPose(Vessel v, InterpolationTarget t, Vector3d position, Quaternion rotation)
+        {
+            if (v == null) return;
+
+            if (t != null)
+            {
+                if (IsFinite(t.Latitude)) v.latitude = t.Latitude;
+                if (IsFinite(t.Longitude)) v.longitude = t.Longitude;
+                if (IsFinite(t.Altitude)) v.altitude = t.Altitude;
+                v.srfRelRotation = t.SrfRelRotation;
+            }
+
+            if (!v.loaded)
+            {
+                if (v.vesselTransform != null)
+                {
+                    v.vesselTransform.position = position;
+                    v.vesselTransform.rotation = rotation;
+                }
+            }
+            else if (v.parts != null)
+            {
+                // Exact LMP SetVesselPositionAndRotation: position is the vessel position
+                // that part.orgPos is relative to. Subtracting localCoM here shifted the
+                // craft above and forward and made it jump when it got within 60 m.
+                for (int i = 0; i < v.parts.Count; i++)
+                {
+                    Part part = v.parts[i];
+                    if (part == null || part.partTransform == null) continue;
+
+                    Quaternion partRot = rotation * part.orgRot;
+                    part.partTransform.rotation = partRot;
+
+                    if (v.packed || part.physicalSignificance == Part.PhysicalSignificance.FULL)
+                        part.partTransform.position = position + (Vector3d)(rotation * part.orgPos);
+
+                    if (!v.packed && part.rb != null)
+                    {
+                        part.rb.rotation = partRot;
+                        if (part.physicalSignificance == Part.PhysicalSignificance.FULL)
+                            part.rb.position = part.partTransform.position;
+                    }
+
+                    if (part.rb != null)
+                    {
+                        try { part.ResumeVelocity(); } catch { }
+                    }
+                }
+            }
+
+            if (v.mainBody != null && IsFinite(v.altitude))
+                v.staticPressurekPa = FlightGlobals.getStaticPressure(v.altitude, v.mainBody);
+
+            if (v.protoVessel != null)
             {
                 v.protoVessel.latitude = v.latitude;
                 v.protoVessel.longitude = v.longitude;
@@ -4016,7 +4081,7 @@ namespace KSPCoop.Client
                             existing.Load();
                             existing.GoOffRails();
                             if (_interpCache.TryGetValue(protoPkt.VesselId, out var rebuildTarget) && rebuildTarget.Body != null)
-                                SetVesselWorldPose(existing, rebuildTarget.GetWorldPos(), rebuildTarget.GetWorldRot());
+                                SetVesselLmpPose(existing, rebuildTarget, rebuildTarget.GetWorldPos(), rebuildTarget.GetWorldRot());
                         }
                         catch { }
                     }
