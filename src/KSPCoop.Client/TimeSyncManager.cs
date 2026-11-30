@@ -94,8 +94,7 @@ namespace KSPCoop.Client
                     }
                 }
             }
-            else if ((IsHostFunc == null || !IsHostFunc())
-                && TimeWarp.fetch != null
+            else if (TimeWarp.fetch != null
                 && TimeWarp.CurrentRateIndex == 0)
             {
                 double flightDrift = Math.Abs(_serverUtc - Planetarium.GetUniversalTime());
