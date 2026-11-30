@@ -139,7 +139,7 @@ namespace KSPCoop.Shared
             for (int i = 0; i < sortedMilestones.Count; i++)
                 sb.Append(sortedMilestones[i]).Append(',');
 
-            return ComputeShortSha256(sb.ToString());
+            return sb.ToString();
         }
 
         public string ComputeChecksum() => ComputeShortSha256(BuildChecksumString());

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -15,7 +15,7 @@ namespace KSPCoop.Server
     /// </summary>
     internal sealed class ServerUpdater
     {
-        public const string CurrentVersion = "1.9.5";
+        public const string CurrentVersion = "1.9.6";
 
         private const string UserAgent = "KSPCoop-Server-Updater/1.0";
         private readonly string _repo;
