@@ -99,14 +99,18 @@ namespace KSPCoop.Client
                 && TimeWarp.CurrentRateIndex == 0)
             {
                 double flightDrift = Math.Abs(_serverUtc - Planetarium.GetUniversalTime());
-                if (!FlightDriver.Pause && flightDrift > 5.0
-                    && Time.unscaledTime - _lastUtCorrectionTime > 5.0f)
+                if (!FlightDriver.Pause && flightDrift > 15.0
+                    && Time.unscaledTime - _lastUtCorrectionTime > 15.0f)
                 {
-                    // Large drift made the other player appear a whole continent behind.
-                    // Correct UT in Flight now instead of only warning about it.
+                    // Correct only large drift. A 5 second threshold kept triggering
+                    // corrections and showed the sync warning all the time.
                     _lastUtCorrectionTime = Time.unscaledTime;
                     Planetarium.SetUniversalTime(_serverUtc);
-                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_TIME_DRIFT", flightDrift), 4f, ScreenMessageStyle.UPPER_CENTER);
+                    if (Time.unscaledTime - _lastFlightDriftWarnUnscaledTime > 60f)
+                    {
+                        _lastFlightDriftWarnUnscaledTime = Time.unscaledTime;
+                        ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_TIME_DRIFT", flightDrift), 4f, ScreenMessageStyle.UPPER_CENTER);
+                    }
                 }
                 else if (FlightDriver.Pause && flightDrift > 15.0
                     && Time.unscaledTime - _lastFlightDriftWarnUnscaledTime > 30f)

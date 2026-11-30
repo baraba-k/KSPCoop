@@ -2411,8 +2411,6 @@ namespace KSPCoop.Client
                                 v.protoVessel.splashed = (lSit == Vessel.Situations.SPLASHED);
                             }
                         }
-                        v.CoMD = loadPos;
-                        v.CoM = (Vector3)loadPos;
                         if (v.vesselTransform != null) v.vesselTransform.position = loadPos;
                         TuneVesselRanges(v, true);
                         v.Load();
@@ -2422,7 +2420,7 @@ namespace KSPCoop.Client
                             SetRemoteCollisionIsolation(v, activeVessel, true);
                             EnsureRemoteVesselVisible(v);
                         }
-                        SetVesselWorldPose(v, loadPos, t.GetWorldRot());
+                        SetVesselLmpPose(v, t, loadPos, t.GetWorldRot());
                     }
                     catch { }
                 }
@@ -3656,14 +3654,20 @@ namespace KSPCoop.Client
                 || v.situation == Vessel.Situations.ORBITING
                 || v.situation == Vessel.Situations.ESCAPING;
 
-            // KSP may already have attached a renderer to the OrbitDriver even when the
-            // Vessel.orbitRenderer property reads null. Adding another one drew a second
-            // trajectory line for the same ship. Prefer the native driver renderer and
-            // switch off the extra one when both exist.
+            // KSP may attach its own renderer when the vessel loads at close range and
+            // that one sometimes stops drawing. Keep OUR renderer visible and switch the
+            // native one off, so the orbit does not disappear when the ships get close.
             if (v.orbitRenderer != null && v.orbitDriver != null && v.orbitDriver.Renderer != null
                 && v.orbitRenderer != v.orbitDriver.Renderer)
             {
-                v.orbitRenderer.drawMode = OrbitRendererBase.DrawMode.OFF;
+                v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.OFF;
+            }
+
+            if (v.orbitRenderer != null)
+            {
+                if (isFlightOrOrbit && v.orbitRenderer.drawMode == OrbitRendererBase.DrawMode.OFF)
+                    v.orbitRenderer.drawMode = OrbitRendererBase.DrawMode.REDRAW_AND_RECALCULATE;
+                return false;
             }
 
             if (v.orbitDriver != null && v.orbitDriver.Renderer != null)
@@ -3671,13 +3675,6 @@ namespace KSPCoop.Client
                 var renderer = v.orbitDriver.Renderer;
                 if (isFlightOrOrbit && renderer.drawMode == OrbitRendererBase.DrawMode.OFF)
                     renderer.drawMode = OrbitRendererBase.DrawMode.REDRAW_AND_RECALCULATE;
-                return false;
-            }
-
-            if (v.orbitRenderer != null)
-            {
-                if (isFlightOrOrbit && v.orbitRenderer.drawMode == OrbitRendererBase.DrawMode.OFF)
-                    v.orbitRenderer.drawMode = OrbitRendererBase.DrawMode.REDRAW_AND_RECALCULATE;
                 return false;
             }
             if (MapView.fetch != null)

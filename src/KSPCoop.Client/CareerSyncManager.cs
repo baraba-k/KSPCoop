@@ -991,8 +991,8 @@ namespace KSPCoop.Client
                 pcm.courage = kr.Courage;
                 pcm.stupidity = kr.Stupidity;
                 pcm.veteran = kr.IsVeteran;
-                pcm.experience = kr.ExperiencePoints;
-                pcm.experienceLevel = kr.Experience;
+                pcm.experience = Math.Max(pcm.experience, kr.ExperiencePoints);
+                pcm.experienceLevel = Math.Max(pcm.experienceLevel, kr.Experience);
             }
 
             if (HighLogic.LoadedSceneIsEditor)

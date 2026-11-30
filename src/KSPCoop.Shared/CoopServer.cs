@@ -1000,7 +1000,7 @@ namespace KSPCoop.Shared
                         Career.Science += (float)delta.NumericDelta;
                         break;
                     case CareerDeltaType.ReputationChanged:
-                        Career.Reputation = Math.Max(-1000f, Math.Min(1000f, Career.Reputation + (float)delta.NumericDelta));
+                        Career.Reputation += (float)delta.NumericDelta;
                         break;
                     case CareerDeltaType.TechResearched:
                         if (!string.IsNullOrEmpty(delta.StringKey))
