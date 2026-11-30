@@ -18,7 +18,7 @@ namespace KSPCoop.Client
     /// </summary>
     public class ScienceModuleSync
     {
-        public const float PollIntervalSeconds = 2.0f;
+        public const float PollIntervalSeconds = 0.5f;
 
         private readonly CoopNetworkClient _net;
         private readonly VesselSyncManager _vesselSync;

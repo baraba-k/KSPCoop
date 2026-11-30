@@ -20,7 +20,7 @@ namespace KSPCoop.Client
     /// </summary>
     public class ResourceSync
     {
-        public const float PollIntervalSeconds = 1.0f;
+        public const float PollIntervalSeconds = 0.5f;
 
         // Amounts within this many units are treated as identical to avoid float chatter.
         private const double AmountTolerance = 0.01;
