@@ -373,6 +373,7 @@ namespace KSPCoop.Client
             GameEvents.onVesselPartCountChanged.Add(OnVesselPartCountChanged);
             GameEvents.onVesselWasModified.Add(OnVesselWasModified);
             GameEvents.onVesselCrewWasModified.Add(OnVesselCrewWasModified);
+            GameEvents.onCrewTransferred.Add(OnCrewTransferred);
             GameEvents.onPartCouple.Add(OnPartCouple);
             GameEvents.onDockingComplete.Add(OnDockingComplete);
             GameEvents.onVesselsUndocking.Add(OnVesselsUndocking);
@@ -401,6 +402,7 @@ namespace KSPCoop.Client
             GameEvents.onVesselPartCountChanged.Remove(OnVesselPartCountChanged);
             GameEvents.onVesselWasModified.Remove(OnVesselWasModified);
             GameEvents.onVesselCrewWasModified.Remove(OnVesselCrewWasModified);
+            GameEvents.onCrewTransferred.Remove(OnCrewTransferred);
             GameEvents.onPartCouple.Remove(OnPartCouple);
             GameEvents.onDockingComplete.Remove(OnDockingComplete);
             GameEvents.onVesselsUndocking.Remove(OnVesselsUndocking);
@@ -4663,6 +4665,14 @@ namespace KSPCoop.Client
         private void OnVesselCrewWasModified(Vessel v)
         {
             SchedulePartStateSync(v, 0.20f);
+        }
+
+        private void OnCrewTransferred(GameEvents.HostedFromToAction<ProtoCrewMember, Part> data)
+        {
+            // LMP sends the crew change for both vessels immediately. KSP does not always
+            // fire onVesselCrewWasModified for the source vessel, so schedule both here.
+            SchedulePartStateSync(data.from?.vessel, 0.10f);
+            SchedulePartStateSync(data.to?.vessel, 0.10f);
         }
 
         private void SchedulePartStateSync(Vessel v, float delay)
