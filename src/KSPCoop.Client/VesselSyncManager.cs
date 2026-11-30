@@ -2662,11 +2662,10 @@ namespace KSPCoop.Client
                     SetVesselPartsKinematic(v, false);
                     if (v.rootPart != null && v.rootPart.rb != null && !v.rootPart.rb.isKinematic)
                     {
-                        Vector3d correction = posDiff * 2.0;
-                        double maxCorrection = 5.0;
-                        if (correction.sqrMagnitude > maxCorrection * maxCorrection)
-                            correction = correction.normalized * maxCorrection;
-                        v.SetWorldVelocity(targetWorldVel + correction);
+                        // LMP does not add a position correction on top of the
+                        // authoritative velocity. The correction pushed the docking
+                        // ports apart and made coupling fail.
+                        v.SetWorldVelocity(targetWorldVel);
                     }
                 }
                 else
