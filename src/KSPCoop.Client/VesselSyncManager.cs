@@ -2480,6 +2480,8 @@ namespace KSPCoop.Client
                 if (!isActive && !inPhysicsBubble)
                 {
                     SetVesselWorldPose(v, targetWorldPos, targetWorldRot);
+                    if (v.loaded)
+                        v.SetWorldVelocity(targetWorldVel);
                     v.ctrlState.mainThrottle = t.Throttle;
                     DriveRemoteEngineEffects(v, t.Throttle, v.currentStage);
                     continue;

@@ -94,7 +94,7 @@ namespace KSPCoop.Shared
         /// <summary>
         /// Deterministic SHA-256 checksum of canonical career state for desync detection.
         /// </summary>
-        public string ComputeChecksum()
+        public string BuildChecksumString()
         {
             var sb = new StringBuilder();
             sb.AppendFormat(CultureInfo.InvariantCulture, "F:{0:F0}|S:{1:F1}|R:{2:F1}|", Math.Round(Funds), Math.Round(Science, 1), Math.Round(Reputation, 1));
@@ -141,6 +141,8 @@ namespace KSPCoop.Shared
 
             return ComputeShortSha256(sb.ToString());
         }
+
+        public string ComputeChecksum() => ComputeShortSha256(BuildChecksumString());
 
         public static string ComputeUniverseChecksum(IEnumerable<string> vesselIds)
         {

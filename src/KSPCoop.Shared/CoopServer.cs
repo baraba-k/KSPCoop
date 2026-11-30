@@ -102,6 +102,7 @@ namespace KSPCoop.Shared
         private readonly Dictionary<string, VesselProtoPacket> _protoVessels = new Dictionary<string, VesselProtoPacket>();
         private readonly Dictionary<string, int> _vesselAuthority = new Dictionary<string, int>();
         private readonly Dictionary<string, VesselStatePacket> _vesselStates = new Dictionary<string, VesselStatePacket>();
+        private DateTime _lastCareerDesyncLogUtc = DateTime.MinValue;
 
         // Latest per-vessel science-module data, keyed by vesselId -> list of ScienceModuleRecords.
         // Used to bring a late-joining client up to date without re-syncing the whole carrier.
@@ -799,6 +800,13 @@ namespace KSPCoop.Shared
 
                 SendStoredVesselScienceTo(session);
                 SendStoredVesselResourcesTo(session);
+
+                SendTo(session, PacketSerializer.FramePacket(PacketType.SyncComplete, bw =>
+                {
+                    bw.Write(_protoVessels.Count);
+                    bw.Write(_vesselStates.Count);
+                    bw.Write(SessionGameMode != CoopGameMode.Sandbox);
+                }));
             }
 
             BroadcastPlayerList();
@@ -1116,12 +1124,19 @@ namespace KSPCoop.Shared
                 string serverHash = Career.ComputeChecksum();
                 if (!string.Equals(serverHash, clientHash, StringComparison.Ordinal))
                 {
-                    Log($"DESYNC detected for {session.PlayerName}! Client(rev={clientRev}, {clientHash}), Server(rev={Career.Revision}, {serverHash}). Resyncing.");
+                    // A full snapshot on every checksum drift reset vessel protos and produced
+                    // 200 km position jumps. Report the drift and let a reconnect run the clean
+                    // initial sync instead of resyncing in the middle of flight.
+                    if ((DateTime.UtcNow - _lastCareerDesyncLogUtc).TotalSeconds >= 10)
+                    {
+                        _lastCareerDesyncLogUtc = DateTime.UtcNow;
+                        Log($"DESYNC detected for {session.PlayerName}! Client(rev={clientRev}, {clientHash}), Server(rev={Career.Revision}, {serverHash}).");
+                        Log($"Career state server: {Career.BuildChecksumString()}");
+                    }
                     SendTo(session, PacketSerializer.FramePacket(PacketType.DesyncAlert, bw =>
                     {
-                        PacketSerializer.WriteString(bw, $"РЎРёРЅС…СЂРѕРЅРёР·Р°С†РёСЏ РєР°СЂСЊРµСЂС‹ (Р РµРІРёР·РёСЏ {Career.Revision})");
+                        PacketSerializer.WriteString(bw, $"Синхронизация карьеры (Ревизия {Career.Revision})");
                     }));
-                    SendTo(session, PacketSerializer.SerializeCareerSnapshot(Career));
                 }
             }
         }

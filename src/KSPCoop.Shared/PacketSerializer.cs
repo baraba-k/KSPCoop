@@ -25,7 +25,7 @@ namespace KSPCoop.Shared
     public static class PacketSerializer
     {
         public const int MaxPacketSize = 16 * 1024 * 1024; // 16 MB for full Career/Vessel ConfigNode snapshots
-        public const int ProtocolVersion = 13;
+        public const int ProtocolVersion = 14;
 
         public static byte[] FramePacket(PacketType type, Action<BinaryWriter> writePayload)
         {

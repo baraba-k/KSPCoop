@@ -35,6 +35,7 @@ namespace KSPCoop.Client
             "SetFailed", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         private string _lastTrackedKerbalHash = string.Empty;
         private readonly HashSet<string> _completedMilestones = new HashSet<string>();
+        private float _lastChecksumLogAt;
         private bool _editorCrewSanitizePending;
         private float _editorCrewSanitizeAt;
         private bool _editorCrewSanitizing;
@@ -506,11 +507,20 @@ namespace KSPCoop.Client
             return list;
         }
 
-        public void ApplyRemoteSnapshot(CareerStateSnapshot snap)
+        public void ApplyRemoteSnapshot(CareerStateSnapshot snap, bool authoritative = false)
         {
             _applyingRemote = true;
             try
             {
+                if (authoritative)
+                {
+                    // For the initial join the client must reproduce the server state
+                    // exactly, otherwise the checksum never converges and the old code
+                    // resynced (and jumped vessels) every second.
+                    _completedMilestones.Clear();
+                    RemoveLocalContractsNotInSnapshot(snap);
+                    RemoveLocalCrewNotInSnapshot(snap);
+                }
                 _currentRevision = snap.Revision;
 
                 if (Funding.Instance != null)
@@ -560,7 +570,7 @@ namespace KSPCoop.Client
 
                 if (snap.Kerbals != null && snap.Kerbals.Count > 0)
                 {
-                    ApplyKerbalRosterLocally(snap.Kerbals);
+                    ApplyKerbalRosterLocally(snap.Kerbals, authoritative);
                 }
 
                 if (snap.CompletedMilestones != null)
@@ -931,7 +941,7 @@ namespace KSPCoop.Client
                 ApplyContractParameterNode(parameter.GetParameter(i), children[i]);
         }
 
-        private void ApplyKerbalRosterLocally(List<KerbalRecord> remoteKerbals)
+        private void ApplyKerbalRosterLocally(List<KerbalRecord> remoteKerbals, bool exactStatus = false)
         {
             KerbalRoster roster = HighLogic.CurrentGame?.CrewRoster;
             if (roster == null) return;
@@ -957,7 +967,7 @@ namespace KSPCoop.Client
                 {
                     // Never demote a living locally assigned kerbal (flying active craft) to Available,
                     // but DO enforce Dead status if kerbal died on the server!
-                    if (pcm.rosterStatus == ProtoCrewMember.RosterStatus.Assigned && status == ProtoCrewMember.RosterStatus.Available)
+                    if (!exactStatus && pcm.rosterStatus == ProtoCrewMember.RosterStatus.Assigned && status == ProtoCrewMember.RosterStatus.Available)
                     {
                         // keep Assigned to preserve pilot seat and SAS controls
                     }
@@ -978,6 +988,51 @@ namespace KSPCoop.Client
             if (HighLogic.LoadedSceneIsEditor)
             {
                 RequestEditorCrewSanitize();
+            }
+        }
+
+        private void RemoveLocalContractsNotInSnapshot(CareerStateSnapshot snap)
+        {
+            if (ContractSystem.Instance == null) return;
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            if (snap.Contracts != null)
+            {
+                foreach (var cr in snap.Contracts)
+                {
+                    if (cr != null && !string.IsNullOrEmpty(cr.ContractId))
+                        ids.Add(cr.ContractId);
+                }
+            }
+            foreach (Contract c in ContractSystem.Instance.Contracts)
+            {
+                if (c == null) continue;
+                if (ids.Contains(c.ContractGuid.ToString())) continue;
+                if (c.ContractState == Contract.State.Active)
+                {
+                    try { c.Fail(); } catch { }
+                }
+            }
+        }
+
+        private void RemoveLocalCrewNotInSnapshot(CareerStateSnapshot snap)
+        {
+            KerbalRoster roster = HighLogic.CurrentGame?.CrewRoster;
+            if (roster == null || snap.Kerbals == null || snap.Kerbals.Count == 0) return;
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var kr in snap.Kerbals)
+            {
+                if (kr != null && !string.IsNullOrEmpty(kr.Name))
+                    names.Add(kr.Name);
+            }
+            var toRemove = new List<ProtoCrewMember>();
+            foreach (ProtoCrewMember pcm in roster.Crew)
+            {
+                if (pcm != null && !string.IsNullOrEmpty(pcm.name) && !names.Contains(pcm.name))
+                    toRemove.Add(pcm);
+            }
+            foreach (var pcm in toRemove)
+            {
+                try { roster.Remove(pcm); } catch { }
             }
         }
 
@@ -1058,6 +1113,11 @@ namespace KSPCoop.Client
             if (!_net.IsConnected) return;
             var snap = CaptureLocalSnapshot();
             string hash = snap.ComputeChecksum();
+            if (Time.unscaledTime - _lastChecksumLogAt > 15f)
+            {
+                _lastChecksumLogAt = Time.unscaledTime;
+                Debug.Log($"[KSPCoop][Hash] {snap.BuildChecksumString()}");
+            }
             _net.Send(PacketSerializer.FramePacket(PacketType.CareerChecksum, bw =>
             {
                 bw.Write(_currentRevision);

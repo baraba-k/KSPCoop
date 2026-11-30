@@ -123,6 +123,13 @@ namespace KSPCoop.Client
         // Buffered state received while client is in MainMenu / transitioning into SpaceCenter
         private CareerStateSnapshot _pendingCareerSnapshot;
         private readonly List<VesselProtoPacket> _pendingProtoVessels = new List<VesselProtoPacket>();
+        private bool _waitingForInitialSync;
+        private bool _initialSnapshotReceived;
+        private bool _initialSyncHasCareer;
+        private int _initialSyncExpectedProtos = -1;
+        private int _initialSyncReceivedProtos;
+        private float _initialSyncDeadline;
+        private bool _initialSnapshotApplied;
         private readonly List<(string vid, bool isDestroyed)> _pendingVesselRemoves = new List<(string, bool)>();
         private double? _pendingUtc;
         private int _pendingWarpIndex = 0;
@@ -332,6 +339,8 @@ namespace KSPCoop.Client
                 ResourceSyncManager?.Reset();
                 _players.Clear();
                 _pendingCareerSnapshot = null;
+                _waitingForInitialSync = false;
+                _initialSnapshotApplied = false;
                 _editorLaunchBlockedBy = string.Empty;
                 InputLockManager.RemoveControlLock("KSPCoop_PadOccupied");
                 InputLockManager.RemoveControlLock("KSPCoop_SaveLoadLock");
@@ -503,7 +512,9 @@ namespace KSPCoop.Client
 
             if (_pendingCareerSnapshot != null)
             {
-                CareerSync.ApplyRemoteSnapshot(_pendingCareerSnapshot);
+                bool authoritative = !_initialSnapshotApplied;
+                CareerSync.ApplyRemoteSnapshot(_pendingCareerSnapshot, authoritative);
+                _initialSnapshotApplied = true;
                 _pendingCareerSnapshot = null;
             }
 
@@ -603,6 +614,27 @@ namespace KSPCoop.Client
             }
         }
 
+        private void TryFinishInitialSync()
+        {
+            if (!_waitingForInitialSync) return;
+            bool careerReady = !_initialSyncHasCareer || _initialSnapshotReceived;
+            bool vesselsReady = _initialSyncExpectedProtos < 0 || _initialSyncReceivedProtos >= _initialSyncExpectedProtos;
+            if (!careerReady)
+            {
+                _statusMessage = "Синхронизация: ожидание состояния карьеры...";
+                return;
+            }
+            if (!vesselsReady)
+            {
+                _statusMessage = $"Синхронизация: ожидание кораблей {_initialSyncReceivedProtos}/{_initialSyncExpectedProtos}";
+                return;
+            }
+            _waitingForInitialSync = false;
+            _statusMessage = "Синхронизация завершена, вход в игру...";
+            ScreenMessages.PostScreenMessage("Синхронизация завершена", 3f, ScreenMessageStyle.UPPER_CENTER);
+            EnterCoopCareerScene("KSPCoop_Client");
+        }
+
         private void Update()
         {
             for (int i = 0; i < 50 && _serverLogQueue.TryDequeue(out string serverLogLine); i++)
@@ -614,6 +646,14 @@ namespace KSPCoop.Client
             {
                 _reconnectAt = 0f;
                 TryAutoReconnect();
+            }
+
+            if (_waitingForInitialSync && Time.unscaledTime > _initialSyncDeadline)
+            {
+                _waitingForInitialSync = false;
+                _statusMessage = "Сервер не прислал полное состояние. Переподключись.";
+                ScreenMessages.PostScreenMessage("Сервер не прислал полное состояние. Переподключись.", 6f, ScreenMessageStyle.UPPER_CENTER);
+                Net?.Disconnect();
             }
 
             if (Input.GetKeyDown(KeyCode.F10))
@@ -941,6 +981,8 @@ namespace KSPCoop.Client
             ResourceSyncManager?.Reset();
             _players.Clear();
             _pendingCareerSnapshot = null;
+            _waitingForInitialSync = false;
+            _initialSnapshotApplied = false;
             _editorLaunchBlockedBy = string.Empty;
             InputLockManager.RemoveControlLock("KSPCoop_PadOccupied");
             InputLockManager.RemoveControlLock("KSPCoop_SaveLoadLock");
@@ -997,10 +1039,19 @@ namespace KSPCoop.Client
                     }
                     SendSceneUpdate();
 
-                    // If client connected from MainMenu (or non-career scene), automatically load into SpaceCenter!
+                    // Do not enter the scene until the server has sent the complete initial
+                    // state. LMP does the same: the client waits on a sync screen first.
                     if (!IsHosting && !IsInCareerScene())
                     {
-                        EnterCoopCareerScene("KSPCoop_Client");
+                        _waitingForInitialSync = true;
+                        _initialSnapshotReceived = false;
+                        _initialSyncHasCareer = false;
+                        _initialSyncExpectedProtos = -1;
+                        _initialSyncReceivedProtos = 0;
+                        _initialSnapshotApplied = false;
+                        _initialSyncDeadline = Time.unscaledTime + 30f;
+                        _statusMessage = "Синхронизация состояния с сервером...";
+                        ScreenMessages.PostScreenMessage("Синхронизация состояния с сервером...", 5f, ScreenMessageStyle.UPPER_CENTER);
                     }
                     break;
 
@@ -1024,6 +1075,11 @@ namespace KSPCoop.Client
 
                 case PacketType.CareerFullSnapshot:
                     var snap = PacketSerializer.DeserializeCareerSnapshot(pkt.Payload);
+                    if (_waitingForInitialSync)
+                    {
+                        _initialSnapshotReceived = true;
+                        _statusMessage = "Синхронизация: состояние карьеры получено";
+                    }
                     if (IsCareerSession() && !_transitioningToCareer)
                     {
                         CareerSync.ApplyRemoteSnapshot(snap);
@@ -1062,6 +1118,11 @@ namespace KSPCoop.Client
 
                 case PacketType.VesselProtoSync:
                     var vp = PacketSerializer.DeserializeVesselProto(pkt.Payload);
+                    if (_waitingForInitialSync)
+                    {
+                        _initialSyncReceivedProtos++;
+                        _statusMessage = $"Синхронизация: кораблей {_initialSyncReceivedProtos}";
+                    }
                     if (IsInCareerScene() && !_transitioningToCareer)
                     {
                         VesselSync.HandleRemoteProtoVessel(vp);
@@ -1070,6 +1131,17 @@ namespace KSPCoop.Client
                     {
                         _pendingProtoVessels.Add(vp);
                     }
+                    break;
+
+                case PacketType.SyncComplete:
+                    using (var ms = new MemoryStream(pkt.Payload))
+                    using (var br = new BinaryReader(ms, System.Text.Encoding.UTF8))
+                    {
+                        _initialSyncExpectedProtos = br.ReadInt32();
+                        br.ReadInt32();
+                        _initialSyncHasCareer = br.ReadBoolean();
+                    }
+                    TryFinishInitialSync();
                     break;
 
                 case PacketType.VesselRemove:

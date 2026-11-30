@@ -20,6 +20,7 @@ namespace KSPCoop.Shared
         CareerFullSnapshot = 10,
         CareerDelta = 11,
         CareerChecksum = 12,
+        SyncComplete = 13,          // Initial join state fully queued by the server
 
         // Universe & Vessels
         VesselProtoSync = 20,       // Full ConfigNode text of a ProtoVessel
