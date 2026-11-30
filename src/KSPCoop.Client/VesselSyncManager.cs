@@ -156,10 +156,11 @@ namespace KSPCoop.Client
                 while (Queue.Count > 8) Queue.Dequeue();
             }
 
-            public bool TryGetInterpolated(out Vector3d pos, out Quaternion rot)
+            public bool TryGetInterpolated(out Vector3d pos, out Quaternion rot, out Vector3d vel)
             {
                 pos = Vector3d.zero;
                 rot = Quaternion.identity;
+                vel = Vector3d.zero;
                 if (Target == null) return false;
 
                 if (Frame >= 1f && Queue.Count > 0)
@@ -180,12 +181,16 @@ namespace KSPCoop.Client
                 {
                     pos = Target.GetWorldPos();
                     rot = Target.GetWorldRot();
+                    vel = Target.GetWorldObtVel(pos);
                     return true;
                 }
 
                 Frame = Mathf.Clamp01(Frame + (float)(Time.fixedDeltaTime / Math.Max(0.001, Duration)));
-                pos = Vector3d.Lerp(Current.GetWorldPos(), Target.GetWorldPos(), Frame);
+                Vector3d currentPos = Current.GetWorldPos();
+                Vector3d targetPos = Target.GetWorldPos();
+                pos = Vector3d.Lerp(currentPos, targetPos, Frame);
                 rot = Quaternion.Slerp(Current.GetWorldRot(), Target.GetWorldRot(), Frame);
+                vel = Vector3d.Lerp(Current.GetWorldObtVel(currentPos), Target.GetWorldObtVel(targetPos), Frame);
                 return true;
             }
 
@@ -2437,13 +2442,32 @@ namespace KSPCoop.Client
                 // Bounded velocity and angular-velocity prediction from packet timestamp (eliminates rotation & position sawtooth!)
                 Vector3d targetWorldPos;
                 Quaternion targetWorldRot;
+                Vector3d targetOrbitalVel;
                 if (!_interpStates.TryGetValue(vid, out RemoteInterpState interp)
-                    || !interp.TryGetInterpolated(out targetWorldPos, out targetWorldRot))
+                    || !interp.TryGetInterpolated(out targetWorldPos, out targetWorldRot, out targetOrbitalVel))
                 {
                     targetWorldPos = t.GetWorldPos();
                     targetWorldRot = t.GetWorldRot();
+                    targetOrbitalVel = t.GetWorldObtVel(targetWorldPos);
                 }
                 Vector3 targetWorldAngVel = t.GetWorldAngVel();
+
+                if (!isActive && v.loaded && v.orbit != null && t.Body != null
+                    && IsValidVector3d(targetWorldPos) && IsValidVector3d(targetOrbitalVel))
+                {
+                    try
+                    {
+                        double orbitUt = Planetarium.GetUniversalTime();
+                        Vector3d relPos = targetWorldPos - t.Body.position;
+                        v.orbit.UpdateFromStateVectors(relPos.xzy, targetOrbitalVel.xzy, t.Body, orbitUt);
+                        if (v.situation >= Vessel.Situations.SUB_ORBITAL)
+                            targetWorldPos = t.Body.position + v.orbit.getRelativePositionAtUT(orbitUt).xzy;
+                        if (v.protoVessel != null)
+                            v.protoVessel.orbitSnapShot = new OrbitSnapshot(v.orbit);
+                    }
+                    catch { }
+                }
+
                 Vector3d targetWorldVel = t.GetWorldRbVel(targetWorldPos);
 
                 if (freshlyUnpacked && !isActive)
@@ -2816,6 +2840,37 @@ namespace KSPCoop.Client
 
             v.SetRotation(worldRot, false);
             v.SetPosition(rootPos, true);
+
+            // LMP teleports every part and rigidbody to the authoritative pose. Without
+            // this the root moves while the part bodies are still pulled by joints, so the
+            // mesh visibly lags and snaps back - the strong close-range jerking we saw.
+            if (v.loaded && v.parts != null)
+            {
+                for (int i = 0; i < v.parts.Count; i++)
+                {
+                    Part part = v.parts[i];
+                    if (part == null || part.partTransform == null) continue;
+
+                    Quaternion partRot = worldRot * part.orgRot;
+                    Vector3d partPos = worldCoM + (Vector3d)(worldRot * part.orgPos);
+                    part.partTransform.rotation = partRot;
+
+                    if (v.packed || part.physicalSignificance == Part.PhysicalSignificance.FULL)
+                        part.partTransform.position = partPos;
+
+                    if (!v.packed && part.rb != null)
+                    {
+                        part.rb.rotation = partRot;
+                        if (part.physicalSignificance == Part.PhysicalSignificance.FULL)
+                            part.rb.position = part.partTransform.position;
+                    }
+
+                    if (part.rb != null)
+                    {
+                        try { part.ResumeVelocity(); } catch { }
+                    }
+                }
+            }
 
             // Vessel.SetPosition() does not touch CoMD. GetWorldPos3D(), FlightCamera and
             // MapObject/ScaledMovement all read CoMD, so keep it in sync with the pose.
@@ -3346,7 +3401,7 @@ namespace KSPCoop.Client
         {
             if (v == null || ownerId == 0 || ownerId == _net.LocalPlayerId) return;
             if (v.vesselType == VesselType.Debris || v.vesselType == VesselType.EVA) return;
-            var renderer = v.orbitRenderer ?? v.orbitDriver?.Renderer;
+            var renderer = v.orbitDriver?.Renderer ?? v.orbitRenderer;
             if (renderer == null) return;
             Color color = RemoteOrbitPalette[(Math.Max(1, ownerId) - 1) % RemoteOrbitPalette.Length];
             if (renderer.orbitColor == color) return;
@@ -3407,6 +3462,8 @@ namespace KSPCoop.Client
             {
                 if (v.orbitDriver?.Renderer != null)
                     v.orbitDriver.Renderer.drawMode = OrbitRendererBase.DrawMode.OFF;
+                if (v.orbitRenderer != null)
+                    v.orbitRenderer.drawMode = OrbitRendererBase.DrawMode.OFF;
                 return false;
             }
 
@@ -3417,12 +3474,26 @@ namespace KSPCoop.Client
 
             // KSP may already have attached a renderer to the OrbitDriver even when the
             // Vessel.orbitRenderer property reads null. Adding another one drew a second
-            // trajectory line for the same ship.
-            if (v.orbitRenderer != null || (v.orbitDriver != null && v.orbitDriver.Renderer != null))
+            // trajectory line for the same ship. Prefer the native driver renderer and
+            // switch off the extra one when both exist.
+            if (v.orbitRenderer != null && v.orbitDriver != null && v.orbitDriver.Renderer != null
+                && v.orbitRenderer != v.orbitDriver.Renderer)
             {
-                var renderer = v.orbitRenderer ?? v.orbitDriver?.Renderer;
-                if (isFlightOrOrbit && renderer != null && renderer.drawMode == OrbitRendererBase.DrawMode.OFF)
+                v.orbitRenderer.drawMode = OrbitRendererBase.DrawMode.OFF;
+            }
+
+            if (v.orbitDriver != null && v.orbitDriver.Renderer != null)
+            {
+                var renderer = v.orbitDriver.Renderer;
+                if (isFlightOrOrbit && renderer.drawMode == OrbitRendererBase.DrawMode.OFF)
                     renderer.drawMode = OrbitRendererBase.DrawMode.REDRAW_AND_RECALCULATE;
+                return false;
+            }
+
+            if (v.orbitRenderer != null)
+            {
+                if (isFlightOrOrbit && v.orbitRenderer.drawMode == OrbitRendererBase.DrawMode.OFF)
+                    v.orbitRenderer.drawMode = OrbitRendererBase.DrawMode.REDRAW_AND_RECALCULATE;
                 return false;
             }
             if (MapView.fetch != null)
