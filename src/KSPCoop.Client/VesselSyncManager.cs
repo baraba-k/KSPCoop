@@ -236,6 +236,7 @@ namespace KSPCoop.Client
         private readonly Dictionary<string, float> _recentlyRemovedUntil = new Dictionary<string, float>();
         private readonly Dictionary<string, float> _lastProtoRequestedAt = new Dictionary<string, float>();
         private readonly Dictionary<string, float> _lastPartRebuildAt = new Dictionary<string, float>();
+        private readonly Dictionary<string, int> _lastProtoPartCount = new Dictionary<string, int>();
         private readonly Dictionary<string, float> _lastProtoSentAt = new Dictionary<string, float>();
         private readonly Dictionary<string, float> _invalidProtoBackoffUntil = new Dictionary<string, float>();
         private readonly HashSet<string> _recoveredVids = new HashSet<string>();
@@ -314,6 +315,7 @@ namespace KSPCoop.Client
             _recentlyRemovedUntil.Clear();
             _lastProtoRequestedAt.Clear();
             _lastPartRebuildAt.Clear();
+            _lastProtoPartCount.Clear();
             _lastProtoSentAt.Clear();
             _invalidProtoBackoffUntil.Clear();
             _recoveredVids.Clear();
@@ -2996,6 +2998,15 @@ namespace KSPCoop.Client
                 if (IsFinite(t.Longitude)) v.longitude = t.Longitude;
                 if (IsFinite(t.Altitude)) v.altitude = t.Altitude;
                 v.srfRelRotation = t.SrfRelRotation;
+
+                Vector3d srfVel = t.GetWorldSrfVel();
+                Vector3d obtVel = t.GetWorldObtVel(position);
+                if (IsValidVector3d(srfVel)) v.srf_velocity = srfVel;
+                if (IsValidVector3d(obtVel))
+                {
+                    v.obt_velocity = obtVel;
+                    v.obt_speed = obtVel.magnitude;
+                }
             }
 
             if (!v.loaded)
@@ -4065,13 +4076,17 @@ namespace KSPCoop.Client
                     }
                     float nowRebuild = Time.unscaledTime;
                     float lastRebuild = _lastPartRebuildAt.TryGetValue(protoPkt.VesselId, out float lastRb) ? lastRb : -999f;
+                    int protoPartCount = proto.protoPartSnapshots != null ? proto.protoPartSnapshots.Count : 0;
+                    int lastProtoPartCount = _lastProtoPartCount.TryGetValue(protoPkt.VesselId, out int lpc) ? lpc : -1;
                     if (HighLogic.LoadedScene == GameScenes.FLIGHT && partCountChanged
+                        && protoPartCount != lastProtoPartCount
                         && nowRebuild - lastRebuild > 3.0f
                         && FlightGlobals.ActiveVessel != null
                         && existing != FlightGlobals.ActiveVessel
                         && existing.mainBody == FlightGlobals.ActiveVessel.mainBody
                         && (existing.GetWorldPos3D() - FlightGlobals.ActiveVessel.GetWorldPos3D()).sqrMagnitude <= 5000.0 * 5000.0)
                     {
+                        _lastProtoPartCount[protoPkt.VesselId] = protoPartCount;
                         _lastPartRebuildAt[protoPkt.VesselId] = nowRebuild;
                         _lastAppliedEngineState.Remove(protoPkt.VesselId);
                         try

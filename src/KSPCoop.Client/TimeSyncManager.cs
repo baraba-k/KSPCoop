@@ -96,13 +96,20 @@ namespace KSPCoop.Client
             }
             else if ((IsHostFunc == null || !IsHostFunc())
                 && TimeWarp.fetch != null
-                && TimeWarp.CurrentRateIndex == 0
-                && FlightDriver.Pause
-                && Time.unscaledTime - _lastFlightDriftWarnUnscaledTime > 30f)
+                && TimeWarp.CurrentRateIndex == 0)
             {
-                // U1 Flight UT Drift Warning (only when actually paused in Flight, never during normal yellow-clock launches)
                 double flightDrift = Math.Abs(_serverUtc - Planetarium.GetUniversalTime());
-                if (flightDrift > 15.0)
+                if (!FlightDriver.Pause && flightDrift > 5.0
+                    && Time.unscaledTime - _lastUtCorrectionTime > 5.0f)
+                {
+                    // Large drift made the other player appear a whole continent behind.
+                    // Correct UT in Flight now instead of only warning about it.
+                    _lastUtCorrectionTime = Time.unscaledTime;
+                    Planetarium.SetUniversalTime(_serverUtc);
+                    ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_TIME_DRIFT", flightDrift), 4f, ScreenMessageStyle.UPPER_CENTER);
+                }
+                else if (FlightDriver.Pause && flightDrift > 15.0
+                    && Time.unscaledTime - _lastFlightDriftWarnUnscaledTime > 30f)
                 {
                     _lastFlightDriftWarnUnscaledTime = Time.unscaledTime;
                     ScreenMessages.PostScreenMessage(CoopL10n.Tr("MSG_TIME_DRIFT", flightDrift), 4f, ScreenMessageStyle.UPPER_CENTER);

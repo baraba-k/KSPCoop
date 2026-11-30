@@ -34,6 +34,7 @@ namespace KSPCoop.Client
         private static readonly MethodInfo _parameterSetFailed = typeof(ContractParameter).GetMethod(
             "SetFailed", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         private string _lastTrackedKerbalHash = string.Empty;
+        private float _lastRosterBroadcastAt;
         private readonly HashSet<string> _completedMilestones = new HashSet<string>();
         private float _lastChecksumLogAt;
         private bool _editorCrewSanitizePending;
@@ -396,6 +397,15 @@ namespace KSPCoop.Client
             if (!string.Equals(kHash, _lastTrackedKerbalHash, StringComparison.Ordinal))
             {
                 _lastTrackedKerbalHash = kHash;
+                BroadcastKerbalRoster();
+            }
+
+            // Cheat menus can change experience without firing a KSP event and sometimes
+            // without changing the hash we track. Re-send the roster periodically so a
+            // friend always receives the new XP and level within a couple of seconds.
+            if (Time.unscaledTime - _lastRosterBroadcastAt > 2f)
+            {
+                _lastRosterBroadcastAt = Time.unscaledTime;
                 BroadcastKerbalRoster();
             }
         }

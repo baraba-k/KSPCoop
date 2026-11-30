@@ -1133,10 +1133,6 @@ namespace KSPCoop.Shared
                         Log($"DESYNC detected for {session.PlayerName}! Client(rev={clientRev}, {clientHash}), Server(rev={Career.Revision}, {serverHash}).");
                         Log($"Career state server: {Career.BuildChecksumString()}");
                     }
-                    SendTo(session, PacketSerializer.FramePacket(PacketType.DesyncAlert, bw =>
-                    {
-                        PacketSerializer.WriteString(bw, $"Синхронизация карьеры (Ревизия {Career.Revision})");
-                    }));
                 }
             }
         }
