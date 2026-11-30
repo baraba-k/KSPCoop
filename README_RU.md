@@ -3,7 +3,7 @@
 **Кооперативный мультиплеер для Kerbal Space Program в режимах Career и Sandbox.**  
 Хост запускается прямо из игры или отдельным сервером; играть можно по локальной сети или через интернет.
 
-[English version](README.md) · [Документация](https://github.com/baraba-k/KSPCoop/wiki) · [Релизы](https://github.com/baraba-k/KSPCoop/releases) · [Совместимость с модами](https://github.com/baraba-k/KSPCoop/blob/main/MOD_COMPATIBILITY.md)
+[English version](README.md) · [Документация](https://github.com/baraba-k/KSPCoop/wiki) · [Релизы](https://github.com/baraba-k/KSPCoop/releases/latest) · [Совместимость с модами](https://github.com/baraba-k/KSPCoop/blob/main/MOD_COMPATIBILITY.md)
 
 ---
 
@@ -18,7 +18,7 @@
 
 ## Установка клиента (5 минут)
 
-1. Откройте [Releases](https://github.com/baraba-k/KSPCoop/releases) и скачайте `KSPCoop_Client.zip`.
+1. Откройте [Releases](https://github.com/baraba-k/KSPCoop/releases/latest) и скачайте `KSPCoop_Client.zip`.
 2. Распакуйте папку `GameData` в корневую папку Kerbal Space Program.
 3. Проверьте, что файлы на месте:
    ```text

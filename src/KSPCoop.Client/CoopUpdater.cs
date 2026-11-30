@@ -16,7 +16,7 @@ namespace KSPCoop.Client
     /// </summary>
     public class CoopUpdater
     {
-        public const string CurrentVersion = "1.8.1";
+        public const string CurrentVersion = "1.8.0";
 
         public string RepoSlug { get; set; } = UpdateVersionHelper.DefaultGitHubRepo;
 
@@ -54,7 +54,7 @@ namespace KSPCoop.Client
                 try
                 {
                     ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-                    string apiUrl = $"https://api.github.com/repos/{repo}/releases?per_page=30";
+                    string apiUrl = $"https://api.github.com/repos/{repo}/releases/latest";
 
                     var req = (HttpWebRequest)WebRequest.Create(apiUrl);
                     req.Method = "GET";
@@ -291,7 +291,6 @@ namespace KSPCoop.Client
         }
     }
 }
-
 
 
 
