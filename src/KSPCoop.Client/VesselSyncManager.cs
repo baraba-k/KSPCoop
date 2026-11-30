@@ -56,6 +56,14 @@ namespace KSPCoop.Client
             public float ReceivedUnscaledTime;
             public float Throttle;
             public string Situation = string.Empty;
+            public Orbit KspOrbit;
+            public bool HasOrbit;
+            public double Latitude;
+            public double Longitude;
+            public double Altitude;
+            public bool Landed;
+            public bool Splashed;
+            public Quaternion SrfRelRotation;
             public InterpolationTarget Prev;
 
             public Vector3d GetRenderWorldPos()
@@ -156,11 +164,15 @@ namespace KSPCoop.Client
                 while (Queue.Count > 8) Queue.Dequeue();
             }
 
-            public bool TryGetInterpolated(out Vector3d pos, out Quaternion rot, out Vector3d vel)
+            public bool TryGetInterpolated(out Vector3d pos, out Quaternion rot, out Vector3d vel,
+                out Orbit currentOrbit, out Orbit targetOrbit, out float percentage)
             {
                 pos = Vector3d.zero;
                 rot = Quaternion.identity;
                 vel = Vector3d.zero;
+                currentOrbit = null;
+                targetOrbit = null;
+                percentage = 0f;
                 if (Target == null) return false;
 
                 if (Frame >= 1f && Queue.Count > 0)
@@ -182,6 +194,9 @@ namespace KSPCoop.Client
                     pos = Target.GetWorldPos();
                     rot = Target.GetWorldRot();
                     vel = Target.GetWorldObtVel(pos);
+                    currentOrbit = Current != null ? Current.KspOrbit : null;
+                    targetOrbit = Target.KspOrbit;
+                    percentage = 1f;
                     return true;
                 }
 
@@ -191,6 +206,9 @@ namespace KSPCoop.Client
                 pos = Vector3d.Lerp(currentPos, targetPos, Frame);
                 rot = Quaternion.Slerp(Current.GetWorldRot(), Target.GetWorldRot(), Frame);
                 vel = Vector3d.Lerp(Current.GetWorldObtVel(currentPos), Target.GetWorldObtVel(targetPos), Frame);
+                currentOrbit = Current.KspOrbit;
+                targetOrbit = Target.KspOrbit;
+                percentage = Frame;
                 return true;
             }
 
@@ -1390,7 +1408,17 @@ namespace KSPCoop.Client
                 PingSec = pkt.PingSec,
                 ReceivedUnscaledTime = Time.unscaledTime,
                 Throttle = pkt.MainThrottle,
-                Situation = pkt.Situation
+                Situation = pkt.Situation,
+                KspOrbit = BuildOrbitFromPacket(pkt, body),
+                HasOrbit = IsValidOrbit(pkt.SemiMajorAxis, pkt.Eccentricity, pkt.Inclination,
+                    pkt.LongitudeOfAscendingNode, pkt.ArgumentOfPeriapsis,
+                    pkt.MeanAnomalyAtEpoch, pkt.Epoch),
+                Latitude = pkt.Latitude,
+                Longitude = pkt.Longitude,
+                Altitude = pkt.Altitude,
+                Landed = string.Equals(pkt.Situation, "LANDED", StringComparison.OrdinalIgnoreCase),
+                Splashed = string.Equals(pkt.Situation, "SPLASHED", StringComparison.OrdinalIgnoreCase),
+                SrfRelRotation = rawRot
             };
         }
 
@@ -2011,7 +2039,17 @@ namespace KSPCoop.Client
                 PingSec = pkt.PingSec,
                 ReceivedUnscaledTime = Time.unscaledTime,
                 Throttle = pkt.MainThrottle,
-                Situation = pkt.Situation
+                Situation = pkt.Situation,
+                KspOrbit = BuildOrbitFromPacket(pkt, body),
+                HasOrbit = IsValidOrbit(pkt.SemiMajorAxis, pkt.Eccentricity, pkt.Inclination,
+                    pkt.LongitudeOfAscendingNode, pkt.ArgumentOfPeriapsis,
+                    pkt.MeanAnomalyAtEpoch, pkt.Epoch),
+                Latitude = pkt.Latitude,
+                Longitude = pkt.Longitude,
+                Altitude = pkt.Altitude,
+                Landed = string.Equals(pkt.Situation, "LANDED", StringComparison.OrdinalIgnoreCase),
+                Splashed = string.Equals(pkt.Situation, "SPLASHED", StringComparison.OrdinalIgnoreCase),
+                SrfRelRotation = rawRot
             };
             newTarget.Prev = (hasPrev && prevTarget != null && prevTarget.Body == body) ? prevTarget : null;
             int chainDepth = 0;
@@ -2133,6 +2171,26 @@ namespace KSPCoop.Client
         {
             return IsFinite(q.x) && IsFinite(q.y) && IsFinite(q.z) && IsFinite(q.w)
                 && (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w) > 1e-6f;
+        }
+
+        private static Orbit BuildOrbitFromPacket(VesselStatePacket pkt, CelestialBody body)
+        {
+            if (pkt == null || body == null) return null;
+            if (!IsValidOrbit(pkt.SemiMajorAxis, pkt.Eccentricity, pkt.Inclination,
+                pkt.LongitudeOfAscendingNode, pkt.ArgumentOfPeriapsis,
+                pkt.MeanAnomalyAtEpoch, pkt.Epoch)) return null;
+            try
+            {
+                var orbit = new Orbit();
+                orbit.SetOrbit(pkt.Inclination, pkt.Eccentricity, pkt.SemiMajorAxis,
+                    pkt.LongitudeOfAscendingNode, pkt.ArgumentOfPeriapsis,
+                    pkt.MeanAnomalyAtEpoch, pkt.Epoch, body);
+                return orbit;
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         private static bool IsValidOrbit(double sma, double ecc, double inc, double lan, double argPe, double mna, double epoch)
@@ -2443,8 +2501,12 @@ namespace KSPCoop.Client
                 Vector3d targetWorldPos;
                 Quaternion targetWorldRot;
                 Vector3d targetOrbitalVel;
+                Orbit curOrbit = null;
+                Orbit tgtOrbit = null;
+                float lerpPct = 0f;
                 if (!_interpStates.TryGetValue(vid, out RemoteInterpState interp)
-                    || !interp.TryGetInterpolated(out targetWorldPos, out targetWorldRot, out targetOrbitalVel))
+                    || !interp.TryGetInterpolated(out targetWorldPos, out targetWorldRot, out targetOrbitalVel,
+                        out curOrbit, out tgtOrbit, out lerpPct))
                 {
                     targetWorldPos = t.GetWorldPos();
                     targetWorldRot = t.GetWorldRot();
@@ -2452,18 +2514,44 @@ namespace KSPCoop.Client
                 }
                 Vector3 targetWorldAngVel = t.GetWorldAngVel();
 
-                if (!isActive && v.loaded && v.orbit != null && t.Body != null
-                    && IsValidVector3d(targetWorldPos) && IsValidVector3d(targetOrbitalVel))
+                if (!isActive && v.loaded && v.orbit != null && t.Body != null)
                 {
                     try
                     {
                         double orbitUt = Planetarium.GetUniversalTime();
-                        Vector3d relPos = targetWorldPos - t.Body.position;
-                        v.orbit.UpdateFromStateVectors(relPos.xzy, targetOrbitalVel.xzy, t.Body, orbitUt);
-                        if (v.situation >= Vessel.Situations.SUB_ORBITAL)
-                            targetWorldPos = t.Body.position + v.orbit.getRelativePositionAtUT(orbitUt).xzy;
-                        if (v.protoVessel != null)
-                            v.protoVessel.orbitSnapShot = new OrbitSnapshot(v.orbit);
+                        bool usedOrbit = false;
+                        if (curOrbit != null && tgtOrbit != null)
+                        {
+                            // LMP: build both positions/velocities from the sent orbit
+                            // parameters at the current UT, then lerp them. Interpolating
+                            // world positions instead made the orbit wobble and the target
+                            // marker shake as the vessel got closer.
+                            Vector3d curPos = curOrbit.getRelativePositionAtUT(orbitUt);
+                            Vector3d tgtPos = tgtOrbit.getRelativePositionAtUT(orbitUt);
+                            Vector3d curVel = curOrbit.getOrbitalVelocityAtUT(orbitUt);
+                            Vector3d tgtVel = tgtOrbit.getOrbitalVelocityAtUT(orbitUt);
+                            Vector3d lerpPos = Vector3d.Lerp(curPos, tgtPos, lerpPct);
+                            Vector3d lerpVel = Vector3d.Lerp(curVel, tgtVel, lerpPct);
+                            v.orbit.UpdateFromStateVectors(lerpPos, lerpVel, t.Body, orbitUt);
+                            usedOrbit = true;
+                        }
+                        else if (IsValidVector3d(targetWorldPos) && IsValidVector3d(targetOrbitalVel))
+                        {
+                            Vector3d relPos = targetWorldPos - t.Body.position;
+                            v.orbit.UpdateFromStateVectors(relPos.xzy, targetOrbitalVel.xzy, t.Body, orbitUt);
+                            usedOrbit = true;
+                        }
+
+                        if (usedOrbit)
+                        {
+                            if (v.situation >= Vessel.Situations.SUB_ORBITAL)
+                                targetWorldPos = v.orbit.getPositionAtUT(orbitUt);
+                            else if (t.Situation == "LANDED" || t.Situation == "SPLASHED" || t.Situation == "PRELAUNCH")
+                                targetWorldPos = t.Body.GetWorldSurfacePosition(t.Latitude, t.Longitude, t.Altitude);
+
+                            if (v.protoVessel != null)
+                                v.protoVessel.orbitSnapShot = new OrbitSnapshot(v.orbit);
+                        }
                     }
                     catch { }
                 }
@@ -2874,10 +2962,28 @@ namespace KSPCoop.Client
                 }
             }
 
-            // Vessel.SetPosition() does not touch CoMD. GetWorldPos3D(), FlightCamera and
-            // MapObject/ScaledMovement all read CoMD, so keep it in sync with the pose.
-            v.CoMD = worldCoM;
-            v.CoM = (Vector3)worldCoM;
+            if (v == FlightGlobals.ActiveVessel)
+            {
+                // Co-Pilot drives the local active vessel and KSP's camera reads CoMD here.
+                // LMP never writes CoM for remote vessels: it produced weird commnet lines
+                // and made the target marker shake as the ships got closer.
+                v.CoMD = worldCoM;
+                v.CoM = (Vector3)worldCoM;
+            }
+
+            if (v.mainBody != null && IsFinite(v.altitude))
+                v.staticPressurekPa = FlightGlobals.getStaticPressure(v.altitude, v.mainBody);
+
+            if (v.protoVessel != null && v != FlightGlobals.ActiveVessel)
+            {
+                v.protoVessel.latitude = v.latitude;
+                v.protoVessel.longitude = v.longitude;
+                v.protoVessel.altitude = v.altitude;
+                v.protoVessel.height = v.heightFromTerrain;
+                v.protoVessel.rotation = v.srfRelRotation;
+                if (v.orbit != null)
+                    v.protoVessel.orbitSnapShot = new OrbitSnapshot(v.orbit);
+            }
         }
 
         private static void HideRemoteLaunchClamps(Vessel v)
