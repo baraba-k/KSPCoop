@@ -1794,6 +1794,17 @@ namespace KSPCoop.Shared
                 }
 
                 result = _warpManager.ProposeWarp(session.PlayerId, targetIdx, isPhys, GetAuthenticatedPlayerIds());
+                if (result.VoteStatus == WarpVoteStatus.Voting)
+                {
+                    // The other player is often idle or does not see the vote prompt.
+                    // Auto-approve the remaining votes so warp-to-point works for both.
+                    var ids = GetAuthenticatedPlayerIds();
+                    foreach (int pid in ids)
+                    {
+                        if (pid == session.PlayerId) continue;
+                        result = _warpManager.CastVote(pid, true, ids);
+                    }
+                }
                 result.ServerUtc = ServerUtc;
             }
             Broadcast(PacketSerializer.SerializeWarpState(result));

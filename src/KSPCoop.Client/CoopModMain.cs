@@ -1367,6 +1367,22 @@ namespace KSPCoop.Client
 
         private void OnGUI()
         {
+            // The pad occupancy warning must be visible even when the coop window is
+            // closed. It used to be drawn after the _guiVisible early return, so F10
+            // or closing the window made the plaque disappear.
+            if (HighLogic.LoadedSceneIsEditor && !string.IsNullOrEmpty(_editorLaunchBlockedBy))
+            {
+                GUI.skin = HighLogic.Skin;
+                if (_wrappedLabelStyle == null)
+                    _wrappedLabelStyle = new GUIStyle(GUI.skin.label) { wordWrap = true };
+                Rect warnRect = new Rect(Screen.width / 2 - 290, 48, 580, 76);
+                GUI.Box(warnRect, GUIContent.none);
+                GUILayout.BeginArea(warnRect);
+                GUILayout.Label(CoopL10n.Tr("LAUNCH_BLOCKED_TITLE", _editorLaunchBlockedBy), _wrappedLabelStyle);
+                GUILayout.Label(CoopL10n.Tr("LAUNCH_BLOCKED_SUB"), _wrappedLabelStyle);
+                GUILayout.EndArea();
+            }
+
             if (!_guiVisible) return;
 
             GUI.skin = HighLogic.Skin;
@@ -1379,14 +1395,7 @@ namespace KSPCoop.Client
 
             if (!string.IsNullOrEmpty(_editorLaunchBlockedBy) && HighLogic.LoadedSceneIsEditor)
             {
-                if (_wrappedLabelStyle == null)
-                    _wrappedLabelStyle = new GUIStyle(GUI.skin.label) { wordWrap = true };
-                Rect warnRect = new Rect(Screen.width / 2 - 290, 48, 580, 76);
-                GUI.Box(warnRect, GUIContent.none);
-                GUILayout.BeginArea(warnRect);
-                GUILayout.Label(CoopL10n.Tr("LAUNCH_BLOCKED_TITLE", _editorLaunchBlockedBy), _wrappedLabelStyle);
-                GUILayout.Label(CoopL10n.Tr("LAUNCH_BLOCKED_SUB"), _wrappedLabelStyle);
-                GUILayout.EndArea();
+                // Drawn at the top of OnGUI so it stays visible with the window closed.
             }
 
             if (Net != null && Net.IsConnected && HighLogic.LoadedScene == GameScenes.FLIGHT && FlightDriver.Pause)
