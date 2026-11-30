@@ -1132,6 +1132,7 @@ namespace KSPCoop.Shared
                         _lastCareerDesyncLogUtc = DateTime.UtcNow;
                         Log($"DESYNC detected for {session.PlayerName}! Client(rev={clientRev}, {clientHash}), Server(rev={Career.Revision}, {serverHash}).");
                         Log($"Career state server: {Career.BuildChecksumString()}");
+                        SendTo(session, PacketSerializer.SerializeCareerSnapshot(Career));
                     }
                 }
             }
