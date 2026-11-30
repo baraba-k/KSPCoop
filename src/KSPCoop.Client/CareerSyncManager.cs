@@ -842,8 +842,10 @@ namespace KSPCoop.Client
                         return; // already archived, never recreate a clone
                 }
             }
-            if (existing == null && !string.Equals(cr.State, "Active", StringComparison.OrdinalIgnoreCase))
-                return; // do not recreate completed/offered contracts
+            if (existing == null
+                && !string.Equals(cr.State, "Active", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(cr.State, "Offered", StringComparison.OrdinalIgnoreCase))
+                return; // do not recreate completed/failed contracts, but share offers
 
             if (existing != null)
             {
