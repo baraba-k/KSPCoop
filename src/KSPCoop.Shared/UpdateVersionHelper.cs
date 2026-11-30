@@ -114,6 +114,43 @@ namespace KSPCoop.Shared
                 return false;
             }
 
+            if (json.TrimStart().StartsWith("[", StringComparison.Ordinal))
+            {
+                int pos = 0;
+                while (pos < json.Length)
+                {
+                    int start = json.IndexOf('{', pos);
+                    if (start < 0) break;
+                    int end = FindMatchingBrace(json, start);
+                    if (end < 0) break;
+
+                    string releaseJson = json.Substring(start, end - start + 1);
+                    if (ParseSingleReleaseJson(releaseJson, assetName, out tagName, out zipDownloadUrl))
+                    {
+                        return true;
+                    }
+
+                    pos = end + 1;
+                }
+
+                tagName = string.Empty;
+                zipDownloadUrl = string.Empty;
+                return false;
+            }
+
+            return ParseSingleReleaseJson(json, assetName, out tagName, out zipDownloadUrl);
+        }
+
+        private static bool ParseSingleReleaseJson(string json, string assetName, out string tagName, out string zipDownloadUrl)
+        {
+            tagName = string.Empty;
+            zipDownloadUrl = string.Empty;
+
+            if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(assetName))
+            {
+                return false;
+            }
+
             Match tagMatch = TagNameRegex.Match(json);
             if (!tagMatch.Success)
             {
@@ -130,6 +167,52 @@ namespace KSPCoop.Shared
             }
 
             return !string.IsNullOrEmpty(tagName) && !string.IsNullOrEmpty(zipDownloadUrl);
+        }
+
+        private static int FindMatchingBrace(string json, int start)
+        {
+            int depth = 0;
+            bool inString = false;
+            bool escape = false;
+
+            for (int i = start; i < json.Length; i++)
+            {
+                char c = json[i];
+                if (inString)
+                {
+                    if (escape)
+                    {
+                        escape = false;
+                        continue;
+                    }
+                    if (c == '\\')
+                    {
+                        escape = true;
+                        continue;
+                    }
+                    if (c == '"')
+                    {
+                        inString = false;
+                    }
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    inString = true;
+                }
+                else if (c == '{')
+                {
+                    depth++;
+                }
+                else if (c == '}')
+                {
+                    depth--;
+                    if (depth == 0) return i;
+                }
+            }
+
+            return -1;
         }
     }
 }

@@ -3,7 +3,7 @@
 **Co-op multiplayer for Kerbal Space Program Career and Sandbox.**  
 Host from the game or run a dedicated server; play with friends over LAN or the Internet.
 
-[Русская версия](README_RU.md) · [Documentation](https://github.com/baraba-k/KSPCoop/wiki) · [Releases](https://github.com/baraba-k/KSPCoop/releases/latest) · [Mod compatibility](https://github.com/baraba-k/KSPCoop/blob/main/MOD_COMPATIBILITY.md)
+[Русская версия](README_RU.md) · [Documentation](https://github.com/baraba-k/KSPCoop/wiki) · [Releases](https://github.com/baraba-k/KSPCoop/releases) · [Mod compatibility](https://github.com/baraba-k/KSPCoop/blob/main/MOD_COMPATIBILITY.md)
 
 ---
 
@@ -18,7 +18,7 @@ Host from the game or run a dedicated server; play with friends over LAN or the 
 
 ## Install the client (5 minutes)
 
-1. Open [Releases](https://github.com/baraba-k/KSPCoop/releases/latest) and download `KSPCoop_Client.zip`.
+1. Open [Releases](https://github.com/baraba-k/KSPCoop/releases) and download `KSPCoop_Client.zip`.
 2. Extract the `GameData` folder into your Kerbal Space Program directory.
 3. Check that these files exist:
    ```text

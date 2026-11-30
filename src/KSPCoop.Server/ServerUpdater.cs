@@ -15,7 +15,7 @@ namespace KSPCoop.Server
     /// </summary>
     internal sealed class ServerUpdater
     {
-        public const string CurrentVersion = "1.8.0";
+        public const string CurrentVersion = "1.8.1";
 
         private const string UserAgent = "KSPCoop-Server-Updater/1.0";
         private readonly string _repo;
@@ -66,7 +66,7 @@ namespace KSPCoop.Server
             try
             {
                 ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-                string apiUrl = $"https://api.github.com/repos/{_repo}/releases/latest";
+                string apiUrl = $"https://api.github.com/repos/{_repo}/releases?per_page=30";
                 var request = (HttpWebRequest)WebRequest.Create(apiUrl);
                 request.Method = "GET";
                 request.UserAgent = UserAgent;
@@ -295,6 +295,7 @@ namespace KSPCoop.Server
         }
     }
 }
+
 
 
 
