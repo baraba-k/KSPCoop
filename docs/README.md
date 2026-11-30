@@ -1,19 +1,21 @@
 # KSPCoop Documentation
 
-This is the wiki-style entry point. The top-level [README](../README.md) is the
+This is the source copy of the documentation. The public version is the
+[KSPCoop Wiki](https://github.com/baraba-k/KSPCoop/wiki). The top-level
+[README](https://github.com/baraba-k/KSPCoop#readme) is the
 five-minute quick start for players; these pages are the reference.
 
 ## Start here
 
 | Page | Read it when |
 | --- | --- |
-| [Server](server.md) | You want a dedicated Windows or Linux server |
-| [Configuration](configuration.md) | You need to change a server setting |
-| [Troubleshooting](troubleshooting.md) | Something does not connect or drifts |
-| [Architecture](architecture.md) | You want to understand how synchronization works |
-| [Development](development.md) | You build, test or package KSPCoop |
-| [Mod API](mod-api.md) | You write another KSP mod that integrates with KSPCoop |
-| [Mod compatibility](../MOD_COMPATIBILITY.md) | You want to know which mods are verified |
+| [Server](https://github.com/baraba-k/KSPCoop/wiki/Server) | You want a dedicated Windows or Linux server |
+| [Configuration](https://github.com/baraba-k/KSPCoop/wiki/Configuration) | You need to change a server setting |
+| [Troubleshooting](https://github.com/baraba-k/KSPCoop/wiki/Troubleshooting) | Something does not connect or drifts |
+| [Architecture](https://github.com/baraba-k/KSPCoop/wiki/Architecture) | You want to understand how synchronization works |
+| [Development](https://github.com/baraba-k/KSPCoop/wiki/Development) | You build, test or package KSPCoop |
+| [Mod API](https://github.com/baraba-k/KSPCoop/wiki/Mod-API) | You write another KSP mod that integrates with KSPCoop |
+| [Mod compatibility](https://github.com/baraba-k/KSPCoop/blob/main/MOD_COMPATIBILITY.md) | You want to know which mods are verified |
 
 ## Recommended reading order
 

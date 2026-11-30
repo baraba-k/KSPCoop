@@ -3,7 +3,7 @@
 **Кооперативный мультиплеер для Kerbal Space Program в режимах Career и Sandbox.**  
 Хост запускается прямо из игры или отдельным сервером; играть можно по локальной сети или через интернет.
 
-[English version](README.md) · [Документация](docs/README.md) · [Релизы](https://github.com/baraba-k/KSPCoop/releases/latest) · [Совместимость с модами](MOD_COMPATIBILITY.md)
+[English version](README.md) · [Документация](https://github.com/baraba-k/KSPCoop/wiki) · [Релизы](https://github.com/baraba-k/KSPCoop/releases/latest) · [Совместимость с модами](https://github.com/baraba-k/KSPCoop/blob/main/MOD_COMPATIBILITY.md)
 
 ---
 
@@ -93,7 +93,7 @@
 - Сервер хранит `coop_server_state.dat` и читает `KSPCoop.cfg`.
 
 Полная инструкция, все настройки, systemd, бэкапы, обновления и администрирование:
-**[docs/server.md](docs/server.md)** · **[docs/configuration.md](docs/configuration.md)**.
+**[Server](https://github.com/baraba-k/KSPCoop/wiki/Server)** · **[Configuration](https://github.com/baraba-k/KSPCoop/wiki/Configuration)**.
 
 ---
 
@@ -108,7 +108,7 @@
 | Рывки и rubber-banding | Уменьшите `sync.activeSendHz`, проверьте пинг и потери пакетов |
 | Сервер не стартует | Смотрите консоль и `KSPCoop.cfg`; порт не занят |
 
-Подробнее: **[docs/troubleshooting.md](docs/troubleshooting.md)**.
+Подробнее: **[Troubleshooting](https://github.com/baraba-k/KSPCoop/wiki/Troubleshooting)**.
 
 ---
 
@@ -116,14 +116,14 @@
 
 | Страница | Содержание |
 | --- | --- |
-| [docs/README.md](docs/README.md) | Оглавление документации |
-| [docs/server.md](docs/server.md) | Сервер, порты, systemd, бэкапы, админ-команды |
-| [docs/configuration.md](docs/configuration.md) | Все ключи конфига, типы, значения по умолчанию |
-| [docs/architecture.md](docs/architecture.md) | Сеть, authority, синхронизация, хранение |
-| [docs/troubleshooting.md](docs/troubleshooting.md) | Симптомы и решения |
-| [docs/development.md](docs/development.md) | Сборка, тесты и релизы |
-| [docs/mod-api.md](docs/mod-api.md) | `CoopKspApi` для других модов |
-| [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md) | Проверенные, best-effort и неподдерживаемые моды |
+| [Documentation](https://github.com/baraba-k/KSPCoop/wiki) | Оглавление документации |
+| [Server](https://github.com/baraba-k/KSPCoop/wiki/Server) | Сервер, порты, systemd, бэкапы, админ-команды |
+| [Configuration](https://github.com/baraba-k/KSPCoop/wiki/Configuration) | Все ключи конфига, типы, значения по умолчанию |
+| [Architecture](https://github.com/baraba-k/KSPCoop/wiki/Architecture) | Сеть, authority, синхронизация, хранение |
+| [Troubleshooting](https://github.com/baraba-k/KSPCoop/wiki/Troubleshooting) | Симптомы и решения |
+| [Development](https://github.com/baraba-k/KSPCoop/wiki/Development) | Сборка, тесты и релизы |
+| [Mod API](https://github.com/baraba-k/KSPCoop/wiki/Mod-API) | `CoopKspApi` для других модов |
+| [MOD_COMPATIBILITY.md](https://github.com/baraba-k/KSPCoop/blob/main/MOD_COMPATIBILITY.md) | Проверенные, best-effort и неподдерживаемые моды |
 
 ---
 

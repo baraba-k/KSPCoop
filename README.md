@@ -3,7 +3,7 @@
 **Co-op multiplayer for Kerbal Space Program Career and Sandbox.**  
 Host from the game or run a dedicated server; play with friends over LAN or the Internet.
 
-[Русская версия](README_RU.md) · [Documentation](docs/README.md) · [Releases](https://github.com/baraba-k/KSPCoop/releases/latest) · [Mod compatibility](MOD_COMPATIBILITY.md)
+[Русская версия](README_RU.md) · [Documentation](https://github.com/baraba-k/KSPCoop/wiki) · [Releases](https://github.com/baraba-k/KSPCoop/releases/latest) · [Mod compatibility](https://github.com/baraba-k/KSPCoop/blob/main/MOD_COMPATIBILITY.md)
 
 ---
 
@@ -93,7 +93,7 @@ Use a dedicated server if the host should stay online without running KSP.
 - The server stores `coop_server_state.dat` and reads `KSPCoop.cfg`.
 
 Full instructions, every config key, systemd, backups, updates and administration:
-**[docs/server.md](docs/server.md)** · **[docs/configuration.md](docs/configuration.md)**.
+**[Server](https://github.com/baraba-k/KSPCoop/wiki/Server)** · **[Configuration](https://github.com/baraba-k/KSPCoop/wiki/Configuration)**.
 
 ---
 
@@ -108,7 +108,7 @@ Full instructions, every config key, systemd, backups, updates and administratio
 | Rubber-banding | Lower `sync.activeSendHz`, check latency and packet loss |
 | Server does not start | Read the console output and `KSPCoop.cfg`; check the port is free |
 
-More: **[docs/troubleshooting.md](docs/troubleshooting.md)**.
+More: **[Troubleshooting](https://github.com/baraba-k/KSPCoop/wiki/Troubleshooting)**.
 
 ---
 
@@ -116,14 +116,14 @@ More: **[docs/troubleshooting.md](docs/troubleshooting.md)**.
 
 | Page | Contents |
 | --- | --- |
-| [docs/README.md](docs/README.md) | Documentation index |
-| [docs/server.md](docs/server.md) | Dedicated server, ports, systemd, backups, admin |
-| [docs/configuration.md](docs/configuration.md) | Every config key, type, default and effect |
-| [docs/architecture.md](docs/architecture.md) | Network model, authority, sync, persistence |
-| [docs/troubleshooting.md](docs/troubleshooting.md) | Symptoms and fixes |
-| [docs/development.md](docs/development.md) | Build, test and release |
-| [docs/mod-api.md](docs/mod-api.md) | `CoopKspApi` for other mods |
-| [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md) | Verified, best-effort and unsupported mods |
+| [Documentation](https://github.com/baraba-k/KSPCoop/wiki) | Documentation index |
+| [Server](https://github.com/baraba-k/KSPCoop/wiki/Server) | Dedicated server, ports, systemd, backups, admin |
+| [Configuration](https://github.com/baraba-k/KSPCoop/wiki/Configuration) | Every config key, type, default and effect |
+| [Architecture](https://github.com/baraba-k/KSPCoop/wiki/Architecture) | Network model, authority, sync, persistence |
+| [Troubleshooting](https://github.com/baraba-k/KSPCoop/wiki/Troubleshooting) | Symptoms and fixes |
+| [Development](https://github.com/baraba-k/KSPCoop/wiki/Development) | Build, test and release |
+| [Mod API](https://github.com/baraba-k/KSPCoop/wiki/Mod-API) | `CoopKspApi` for other mods |
+| [MOD_COMPATIBILITY.md](https://github.com/baraba-k/KSPCoop/blob/main/MOD_COMPATIBILITY.md) | Verified, best-effort and unsupported mods |
 
 ---
 
